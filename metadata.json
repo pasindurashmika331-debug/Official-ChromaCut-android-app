@@ -1,0 +1,6 @@
+{
+  "name": "ChromaCut",
+  "description": "All-in-one local photo, video, and audio editing studio with multi-track timeline, color grading, layers, waveforms, and export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
