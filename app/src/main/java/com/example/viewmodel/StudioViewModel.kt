@@ -371,33 +371,56 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             runCatching {
                 val (file, name) = repository.copyUriToInternal(uri, repository.mediaDir, "mp4")
                 val meta = VideoEngine.extractMetadata(file.absolutePath)
+                val (dispW, dispH) = com.example.engine.VideoFrameRenderer.normalizeDisplayDimensions(
+                    meta.width, meta.height, meta.rotationDeg
+                )
                 val clip = VideoClipItem(
                     path = file.absolutePath,
                     title = name.ifBlank { "Clip" },
                     sourceDurationMs = meta.durationMs.coerceAtLeast(500L),
                     trimStartMs = 0L,
                     trimEndMs = meta.durationMs.coerceAtLeast(500L),
-                    width = meta.width,
-                    height = meta.height,
+                    width = dispW,
+                    height = dispH,
                 )
                 if (_activeVideoProjectId.value == null) {
                     _activeVideoProjectId.value = UUID.randomUUID().toString()
                     _activeVideoTitle.value = name.ifBlank { "Video Edit" }
                 }
-                updateVideoState { it.copy(clips = it.clips + clip) }
+                val isFirstClip = _videoState.value.clips.isEmpty()
+                updateVideoState { st ->
+                    st.copy(
+                        // Match the imported video's real orientation automatically on the first clip
+                        aspectRatio = if (isFirstClip) com.example.data.AspectRatioPreset.FREE else st.aspectRatio,
+                        clips = st.clips + clip,
+                    )
+                }
                 if (openEditor) navigate(StudioDestination.VIDEO)
                 loadThumbnailsForClip(clip)
-                postMessage("Added ${clip.title} (${formatDuration(meta.durationMs)})")
+                postMessage("Added ${clip.title} (${dispW}×${dispH} • ${formatDuration(meta.durationMs)})")
             }.onFailure {
                 postMessage("Could not import video: ${it.message}")
             }
         }
     }
 
+    fun copyClipThumbnails(sourceClipId: String, newClipId: String) {
+        val existing = _clipThumbnails.value[sourceClipId]
+        if (!existing.isNullOrEmpty()) {
+            _clipThumbnails.value = _clipThumbnails.value + (newClipId to existing)
+        }
+    }
+
     private fun loadThumbnailsForClip(clip: VideoClipItem) {
-        if (clip.isFreezeFrame) return
         viewModelScope.launch {
-            val frames = VideoEngine.extractThumbnailStrip(clip.path, frameCount = 8)
+            val frames = if (clip.isFreezeFrame) {
+                val bmp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    PhotoProcessor.loadSourceBitmap(context, clip.path, 0, 220)
+                }
+                if (bmp != null) listOf(bmp) else emptyList()
+            } else {
+                VideoEngine.extractThumbnailStrip(clip.path, frameCount = 8)
+            }
             if (frames.isNotEmpty()) {
                 _clipThumbnails.value = _clipThumbnails.value + (clip.id to frames)
             }
@@ -427,6 +450,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 if (idx >= 0) list.add(idx + 1, freezeClip) else list.add(freezeClip)
                 st.copy(clips = list)
             }
+            loadThumbnailsForClip(freezeClip)
             postMessage("Inserted 2s freeze frame")
         }
     }
@@ -440,7 +464,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val clip = _copiedVideoClip.value ?: return
         val pasted = clip.copy(id = UUID.randomUUID().toString())
         updateVideoState { it.copy(clips = it.clips + pasted) }
-        loadThumbnailsForClip(pasted)
+        copyClipThumbnails(clip.id, pasted.id)
+        if (_clipThumbnails.value[pasted.id].isNullOrEmpty()) {
+            loadThumbnailsForClip(pasted)
+        }
         postMessage("Pasted ${pasted.title}")
     }
 
@@ -449,6 +476,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             runCatching {
                 val (file, name) = repository.copyUriToInternal(uri, repository.mediaDir, "mp4")
                 val meta = VideoEngine.extractMetadata(file.absolutePath)
+                val (dispW, dispH) = com.example.engine.VideoFrameRenderer.normalizeDisplayDimensions(
+                    meta.width, meta.height, meta.rotationDeg
+                )
                 var updatedClip: VideoClipItem? = null
                 updateVideoState { st ->
                     st.copy(clips = st.clips.map { c ->
@@ -460,14 +490,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                                 trimStartMs = 0L,
                                 trimEndMs = meta.durationMs.coerceAtLeast(500L),
                                 isFreezeFrame = false,
-                                width = meta.width,
-                                height = meta.height,
+                                width = dispW,
+                                height = dispH,
                             ).also { updatedClip = it }
                         } else c
                     })
                 }
                 updatedClip?.let { loadThumbnailsForClip(it) }
-                postMessage("Replaced clip with ${name.ifBlank { "video" }}")
+                postMessage("Replaced clip with ${name.ifBlank { "video" }} (${dispW}×${dispH})")
             }.onFailure { postMessage("Failed to replace clip: ${it.message}") }
         }
     }

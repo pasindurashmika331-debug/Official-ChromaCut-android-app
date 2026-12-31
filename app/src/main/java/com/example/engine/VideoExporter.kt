@@ -69,7 +69,11 @@ object VideoExporter {
             require(state.clips.isNotEmpty()) { "Add at least one video clip before exporting." }
 
             val first = state.clips.first()
+            val srcRatio = if (first.width > 0 && first.height > 0) first.width.toFloat() / first.height.toFloat() else 16f / 9f
+            val targetRatio = VideoFrameRenderer.resolveCanvasAspectRatio(state)
+            val aspectMatches = abs(srcRatio - targetRatio) < 0.03f
             val canFastRemux = state.clips.size == 1 &&
+                aspectMatches &&
                 state.videoTrackVisible &&
                 state.textLayers.isEmpty() &&
                 state.subtitles.isEmpty() &&
@@ -221,7 +225,7 @@ object VideoExporter {
         outFile: File,
         onProgress: (Float, String) -> Unit,
     ) {
-        val (outW, outH) = computeOutputDimensions(state.aspectRatio, resolution.heightPx)
+        val (outW, outH) = computeOutputDimensions(state, resolution.heightPx)
         val safeFps = fps.coerceIn(15, 60)
         val bitRate = (qualityMbps.coerceIn(2, 24) * 1_000_000)
 
@@ -310,25 +314,40 @@ object VideoExporter {
                 for (cf in 0 until clipFrames) {
                     coroutineContext.ensureActive()
                     val localProgress = cf.toFloat() / clipFrames.coerceAtLeast(1)
+                    val mappedProgress = VideoFrameRenderer.mapSpeedCurveProgress(clip, localProgress)
                     val srcSpan = (clip.trimEndMs - clip.trimStartMs).coerceAtLeast(100L)
                     val srcTimeMs = if (clip.isReversed) {
-                        clip.trimEndMs - (localProgress * srcSpan).toLong()
+                        clip.trimEndMs - (mappedProgress * srcSpan).toLong()
                     } else {
-                        clip.trimStartMs + (localProgress * srcSpan).toLong()
+                        clip.trimStartMs + (mappedProgress * srcSpan).toLong()
                     }
 
                     val rawFrame: Bitmap? = if (clip.isFreezeFrame) {
                         freezeBitmaps[clip.id]
                     } else {
                         if (abs(srcTimeMs - lastDecodedMs) >= 66L || cachedFrame == null) {
+                            val opt = if (clip.effectiveDurationMs < 4000L || clip.speedCurvePreset != SpeedCurvePreset.NORMAL) {
+                                MediaMetadataRetriever.OPTION_CLOSEST
+                            } else {
+                                MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+                            }
                             val fetched = runCatching {
-                                retrievers[clip.id]?.getFrameAtTime(srcTimeMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                                retrievers[clip.id]?.getFrameAtTime(srcTimeMs * 1000L, opt)
+                                    ?: retrievers[clip.id]?.getFrameAtTime(srcTimeMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                             }.getOrNull()
                             if (fetched != null) {
-                                cachedFrame?.recycle()
+                                val prev = cachedFrame
                                 cachedFrame = fetched
                                 lastDecodedMs = srcTimeMs
+                                // Safely replace lastGoodFrame and recycle only unreferenced bitmaps
+                                if (prev != null && prev !== fetched && prev !== lastGoodFrame) {
+                                    prev.recycle()
+                                }
+                                val prevGood = lastGoodFrame
                                 lastGoodFrame = fetched
+                                if (prevGood != null && prevGood !== fetched && prevGood !== cachedFrame) {
+                                    prevGood.recycle()
+                                }
                             }
                         }
                         cachedFrame ?: lastGoodFrame
@@ -416,11 +435,16 @@ object VideoExporter {
                         onProgress(0.05f + p * 0.85f, "Encoding frame $frameIndex / $totalFrames")
                     }
                 }
-                cachedFrame?.recycle()
+                if (cachedFrame != null && cachedFrame !== lastGoodFrame) {
+                    cachedFrame.recycle()
+                }
             }
             drainEncoder(true)
         } finally {
             VideoFrameRenderer.overlayVideoFrames = emptyMap()
+            if (lastGoodFrame != null && !lastGoodFrame.isRecycled) {
+                runCatching { lastGoodFrame.recycle() }
+            }
             retrievers.values.forEach { runCatching { it?.release() } }
             pipRetrievers.values.forEach { runCatching { it?.release() } }
             freezeBitmaps.values.forEach { runCatching { it?.recycle() } }
@@ -432,8 +456,8 @@ object VideoExporter {
         }
     }
 
-    private fun computeOutputDimensions(aspect: AspectRatioPreset, targetShortSide: Int): Pair<Int, Int> {
-        val ratio = aspect.ratio ?: (16f / 9f)
+    internal fun computeOutputDimensions(state: VideoEditState, targetShortSide: Int): Pair<Int, Int> {
+        val ratio = VideoFrameRenderer.resolveCanvasAspectRatio(state)
         val rawW: Int
         val rawH: Int
         if (ratio >= 1f) {

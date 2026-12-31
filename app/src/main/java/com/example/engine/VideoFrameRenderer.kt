@@ -47,6 +47,23 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.random.Random
 
+import com.example.data.SpeedCurvePreset
+import java.util.Collections
+
+/**
+ * Pure geometry rect (JVM-unit-testable without android.graphics.RectF stubs).
+ */
+data class ContentRect(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+) {
+    val width: Float get() = (right - left).coerceAtLeast(0f)
+    val height: Float get() = (bottom - top).coerceAtLeast(0f)
+    val aspectRatio: Float get() = if (height > 0.0001f) width / height else 1f
+}
+
 /**
  * Single Source of Truth video frame evaluation & rendering pipeline.
  * Drives BOTH the real-time live preview AND the MP4 VideoExporter so edits
@@ -56,7 +73,134 @@ object VideoFrameRenderer {
 
     @Volatile
     var overlayVideoFrames: Map<String, Bitmap> = emptyMap()
-    private val imageOverlayCache = mutableMapOf<String, Bitmap>()
+    private val imageOverlayCache: MutableMap<String, Bitmap> = Collections.synchronizedMap(mutableMapOf())
+
+    /**
+     * Normalizes raw container video dimensions using container rotation metadata.
+     * Android phones commonly store portrait video as 1920x1080 with rotation 90 or 270.
+     */
+    fun normalizeDisplayDimensions(rawWidth: Int, rawHeight: Int, rotationDeg: Int): Pair<Int, Int> {
+        val safeW = rawWidth.coerceAtLeast(1)
+        val safeH = rawHeight.coerceAtLeast(1)
+        val normalizedRot = ((rotationDeg % 360) + 360) % 360
+        return if (normalizedRot == 90 || normalizedRot == 270) safeH to safeW else safeW to safeH
+    }
+
+    /**
+     * Resolves the effective project canvas aspect ratio.
+     * When AspectRatioPreset.FREE ("Original") is selected, dynamically follows the first
+     * clip's actual natural display aspect ratio (never forces 16:9).
+     */
+    fun resolveCanvasAspectRatio(state: VideoEditState): Float {
+        state.aspectRatio.ratio?.let { return it.coerceIn(0.35f, 3.0f) }
+        val first = state.clips.firstOrNull()
+        if (first != null && first.width > 0 && first.height > 0) {
+            return (first.width.toFloat() / first.height.toFloat()).coerceIn(0.35f, 3.0f)
+        }
+        return 16f / 9f
+    }
+
+    /**
+     * Computes the destination content rectangle inside (viewW x viewH) for a source video
+     * of display size (srcW x srcH), honoring Fit (contain), Fill (cover), Original, and
+     * crop margins WITHOUT EVER stretching or distorting the natural aspect ratio.
+     */
+    fun computeContentRect(
+        viewW: Float,
+        viewH: Float,
+        srcW: Float,
+        srcH: Float,
+        fitMode: VideoFitMode,
+        cropMarginH: Float = 0f,
+        cropMarginV: Float = 0f,
+    ): ContentRect {
+        val safeViewW = viewW.coerceAtLeast(1f)
+        val safeViewH = viewH.coerceAtLeast(1f)
+        val cropFactorW = (1f - 2f * cropMarginH.coerceIn(0f, 0.35f)).coerceAtLeast(0.2f)
+        val cropFactorH = (1f - 2f * cropMarginV.coerceIn(0f, 0.35f)).coerceAtLeast(0.2f)
+        val effSrcW = (srcW.coerceAtLeast(1f) * cropFactorW)
+        val effSrcH = (srcH.coerceAtLeast(1f) * cropFactorH)
+
+        val scale = when (fitMode) {
+            VideoFitMode.FILL -> max(safeViewW / effSrcW, safeViewH / effSrcH)
+            VideoFitMode.FIT, VideoFitMode.ORIGINAL -> min(safeViewW / effSrcW, safeViewH / effSrcH)
+        }
+        val targetW = effSrcW * scale
+        val targetH = effSrcH * scale
+        val left = (safeViewW - targetW) / 2f
+        val top = (safeViewH - targetH) / 2f
+        return ContentRect(left, top, left + targetW, top + targetH)
+    }
+
+    /**
+     * Computes the Android TextureView transform matrix that cancels TextureView's default
+     * stretch-to-fill behavior so the video always preserves its exact natural aspect ratio
+     * in FIT (contain), FILL (cover), and ORIGINAL modes, including crop margins.
+     */
+    fun computeTextureTransformMatrix(
+        viewW: Float,
+        viewH: Float,
+        videoW: Float,
+        videoH: Float,
+        fitMode: VideoFitMode,
+        cropMarginH: Float = 0f,
+        cropMarginV: Float = 0f,
+    ): Matrix {
+        val safeViewW = viewW.coerceAtLeast(1f)
+        val safeViewH = viewH.coerceAtLeast(1f)
+        val safeVideoW = videoW.coerceAtLeast(1f)
+        val safeVideoH = videoH.coerceAtLeast(1f)
+        val cropFactorW = (1f - 2f * cropMarginH.coerceIn(0f, 0.35f)).coerceAtLeast(0.2f)
+        val cropFactorH = (1f - 2f * cropMarginV.coerceIn(0f, 0.35f)).coerceAtLeast(0.2f)
+
+        val content = computeContentRect(
+            viewW = safeViewW,
+            viewH = safeViewH,
+            srcW = safeVideoW,
+            srcH = safeVideoH,
+            fitMode = fitMode,
+            cropMarginH = cropMarginH,
+            cropMarginV = cropMarginV,
+        )
+        // Full uncropped buffer dimensions so the cropped inner region equals content.width x content.height
+        val fullBufferW = content.width / cropFactorW
+        val fullBufferH = content.height / cropFactorH
+        val sx = fullBufferW / safeViewW
+        val sy = fullBufferH / safeViewH
+        return Matrix().apply {
+            setScale(sx, sy, safeViewW / 2f, safeViewH / 2f)
+        }
+    }
+
+    /**
+     * Integrates a clip's speed curve points to map linear timeline progress (0..1)
+     * to source-media progress (0..1) consistently across preview, split, and export.
+     */
+    fun mapSpeedCurveProgress(clip: VideoClipItem, localProgress: Float): Float {
+        val p = localProgress.coerceIn(0f, 1f)
+        if (clip.speedCurvePreset == SpeedCurvePreset.NORMAL || clip.speedCurvePoints.size < 2) {
+            return p
+        }
+        val pts = clip.speedCurvePoints.map { it.coerceIn(0.2f, 4f) }
+        val segs = pts.size - 1
+        val samples = 64
+        val cdf = FloatArray(samples + 1)
+        for (i in 1..samples) {
+            val u = (i - 0.5f) / samples
+            val f = u * segs
+            val idx = f.toInt().coerceIn(0, segs - 1)
+            val frac = f - idx
+            val speed = pts[idx] + (pts[idx + 1] - pts[idx]) * frac
+            cdf[i] = cdf[i - 1] + speed
+        }
+        val total = cdf[samples].coerceAtLeast(0.0001f)
+        val exact = p * samples
+        val i0 = exact.toInt().coerceIn(0, samples - 1)
+        val i1 = (i0 + 1).coerceAtMost(samples)
+        val alpha = exact - i0
+        val v = cdf[i0] + (cdf[i1] - cdf[i0]) * alpha
+        return (v / total).coerceIn(0f, 1f)
+    }
 
     data class InterpolatedTransform(
         val posX: Float,
@@ -178,6 +322,7 @@ object VideoFrameRenderer {
     fun needsBitmapProcessing(clip: VideoClipItem): Boolean =
         clip.chromaKey.enabled ||
             clip.mask.type != VideoMaskType.NONE ||
+            clip.sharpness > 2f ||
             clip.effect in setOf(
                 VideoEffectType.PIXELATE,
                 VideoEffectType.MOSAIC,
@@ -317,11 +462,48 @@ object VideoFrameRenderer {
             }
         }
 
+        // Real 3x3 sharpening pass when sharpness slider > 2
+        if (clip.sharpness > 2f) {
+            work = applySharpen(work, (clip.sharpness / 100f).coerceIn(0f, 1f))
+        }
+
         // Apply Mask
         if (clip.mask.type != VideoMaskType.NONE) {
             work = applyMask(work, clip.mask)
         }
         return work
+    }
+
+    private fun applySharpen(input: Bitmap, amount: Float): Bitmap {
+        val w = input.width
+        val h = input.height
+        if (w < 3 || h < 3 || amount <= 0.02f) return input
+        val src = IntArray(w * h)
+        val dst = IntArray(w * h)
+        input.getPixels(src, 0, w, 0, 0, w, h)
+        System.arraycopy(src, 0, dst, 0, src.size)
+        val k = amount * 0.9f
+        val centerWeight = 1f + 4f * k
+        for (y in 1 until h - 1) {
+            val row = y * w
+            for (x in 1 until w - 1) {
+                val i = row + x
+                val c = src[i]
+                val l = src[i - 1]
+                val r = src[i + 1]
+                val t = src[i - w]
+                val b = src[i + w]
+                val a = (c ushr 24) and 0xFF
+                val rr = (centerWeight * ((c shr 16) and 0xFF) - k * (((l shr 16) and 0xFF) + ((r shr 16) and 0xFF) + ((t shr 16) and 0xFF) + ((b shr 16) and 0xFF))).roundToInt().coerceIn(0, 255)
+                val gg = (centerWeight * ((c shr 8) and 0xFF) - k * (((l shr 8) and 0xFF) + ((r shr 8) and 0xFF) + ((t shr 8) and 0xFF) + ((b shr 8) and 0xFF))).roundToInt().coerceIn(0, 255)
+                val bb = (centerWeight * (c and 0xFF) - k * ((l and 0xFF) + (r and 0xFF) + (t and 0xFF) + (b and 0xFF))).roundToInt().coerceIn(0, 255)
+                dst[i] = (a shl 24) or (rr shl 16) or (gg shl 8) or bb
+            }
+        }
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        out.setPixels(dst, 0, w, 0, 0, w, h)
+        input.recycle()
+        return out
     }
 
     private fun applyChromaKey(input: Bitmap, ck: ChromaKeyConfig): Bitmap {
@@ -609,7 +791,7 @@ object VideoFrameRenderer {
         }
     }
 
-    /** Renders real-time transition out effect (all 17 transitions!). */
+    /** Renders real-time transition out effect (all 17 distinct transitions). */
     fun drawTransitionEffect(
         canvas: Canvas,
         type: TransitionType,
@@ -619,20 +801,82 @@ object VideoFrameRenderer {
     ) {
         val t = progress.coerceIn(0f, 1f)
         if (type == TransitionType.NONE || t <= 0f) return
-        val black = Paint().apply { color = Color.argb((t * 255).roundToInt().coerceIn(0, 255), 0, 0, 0) }
+        val blackColor = Color.argb((t * 255).roundToInt().coerceIn(0, 255), 0, 0, 0)
+        val solidBlack = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK }
         when (type) {
-            TransitionType.FADE, TransitionType.DISSOLVE, TransitionType.CROSSFADE -> canvas.drawColor(black.color)
+            TransitionType.FADE, TransitionType.DISSOLVE, TransitionType.CROSSFADE -> canvas.drawColor(blackColor)
             TransitionType.FLASH -> canvas.drawColor(Color.argb((t * 255).roundToInt(), 255, 255, 255))
-            TransitionType.WIPE -> canvas.drawRect(0f, 0f, outW * t, outH.toFloat(), Paint().apply { color = Color.BLACK })
-            TransitionType.SLIDE, TransitionType.PUSH -> canvas.drawRect(outW * (1f - t), 0f, outW.toFloat(), outH.toFloat(), Paint().apply { color = Color.BLACK })
-            TransitionType.SLIDE_RIGHT, TransitionType.PULL -> canvas.drawRect(0f, 0f, outW * t, outH.toFloat(), Paint().apply { color = Color.BLACK })
-            TransitionType.SLIDE_UP -> canvas.drawRect(0f, outH * (1f - t), outW.toFloat(), outH.toFloat(), Paint().apply { color = Color.BLACK })
-            TransitionType.SLIDE_DOWN -> canvas.drawRect(0f, 0f, outW.toFloat(), outH * t, Paint().apply { color = Color.BLACK })
+            TransitionType.WIPE -> canvas.drawRect(0f, 0f, outW * t, outH.toFloat(), solidBlack)
+            TransitionType.SLIDE, TransitionType.PUSH -> canvas.drawRect(outW * (1f - t), 0f, outW.toFloat(), outH.toFloat(), solidBlack)
+            TransitionType.SLIDE_RIGHT, TransitionType.PULL -> canvas.drawRect(0f, 0f, outW * t, outH.toFloat(), solidBlack)
+            TransitionType.SLIDE_UP -> canvas.drawRect(0f, outH * (1f - t), outW.toFloat(), outH.toFloat(), solidBlack)
+            TransitionType.SLIDE_DOWN -> canvas.drawRect(0f, 0f, outW.toFloat(), outH * t, solidBlack)
+            TransitionType.ZOOM -> {
+                val maxR = sqrt((outW * outW + outH * outH).toFloat()) * 0.6f
+                val innerR = maxR * (1f - t * 0.92f)
+                val vp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = RadialGradient(
+                        outW / 2f, outH / 2f, maxR,
+                        intArrayOf(Color.TRANSPARENT, Color.argb((t * 245).roundToInt(), 0, 0, 0)),
+                        floatArrayOf((innerR / maxR).coerceIn(0f, 0.98f), 1f),
+                        Shader.TileMode.CLAMP,
+                    )
+                }
+                canvas.drawRect(0f, 0f, outW.toFloat(), outH.toFloat(), vp)
+                if (t > 0.72f) canvas.drawColor(Color.argb((((t - 0.72f) / 0.28f) * 255).roundToInt().coerceIn(0, 255), 0, 0, 0))
+            }
+            TransitionType.ZOOM_OUT -> {
+                val padX = outW * (1f - t) * 0.5f
+                val padY = outH * (1f - t) * 0.5f
+                val ring = Path().apply {
+                    fillType = Path.FillType.EVEN_ODD
+                    addRect(0f, 0f, outW.toFloat(), outH.toFloat(), Path.Direction.CW)
+                    addRoundRect(RectF(padX * 0.25f, padY * 0.25f, outW - padX * 0.25f, outH - padY * 0.25f), 24f, 24f, Path.Direction.CW)
+                }
+                canvas.drawPath(ring, solidBlack)
+                canvas.drawColor(Color.argb((t * t * 235).roundToInt(), 0, 0, 0))
+            }
+            TransitionType.ROTATE -> {
+                canvas.withSave {
+                    translate(outW / 2f, outH / 2f)
+                    rotate(t * 90f)
+                    val span = max(outW, outH) * 1.6f
+                    val wipeH = span * t
+                    drawRect(-span, -span, span, -span + wipeH, Paint().apply { color = Color.argb((t * 230).roundToInt(), 0, 0, 0) })
+                }
+                if (t > 0.65f) canvas.drawColor(Color.argb((((t - 0.65f) / 0.35f) * 255).roundToInt().coerceIn(0, 255), 0, 0, 0))
+            }
+            TransitionType.SPIN -> {
+                canvas.withSave {
+                    translate(outW / 2f, outH / 2f)
+                    rotate(t * 240f)
+                    val sweep = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        shader = RadialGradient(
+                            0f, 0f, max(outW, outH) * 0.85f,
+                            intArrayOf(Color.argb((t * 180).roundToInt(), 255, 143, 66), Color.argb((t * 255).roundToInt(), 0, 0, 0)),
+                            floatArrayOf(0f, (1f - t * 0.7f).coerceIn(0.15f, 1f)),
+                            Shader.TileMode.CLAMP,
+                        )
+                    }
+                    drawCircle(0f, 0f, max(outW, outH) * 1.2f, sweep)
+                }
+            }
+            TransitionType.BLUR -> {
+                val veil = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = RadialGradient(
+                        outW / 2f, outH / 2f, max(outW, outH) * 0.7f,
+                        intArrayOf(Color.argb((t * 220).roundToInt(), 230, 232, 238), Color.argb((t * 245).roundToInt(), 10, 11, 14)),
+                        floatArrayOf(0f, 1f),
+                        Shader.TileMode.CLAMP,
+                    )
+                }
+                canvas.drawRect(0f, 0f, outW.toFloat(), outH.toFloat(), veil)
+            }
             TransitionType.GLITCH -> {
                 canvas.drawColor(Color.argb((t * 140).roundToInt(), 44, 229, 181))
                 canvas.drawRect(0f, outH * 0.3f, outW.toFloat(), outH * (0.3f + t * 0.4f), Paint().apply { color = Color.argb((t * 200).roundToInt(), 0, 0, 0) })
             }
-            else -> canvas.drawColor(black.color)
+            TransitionType.NONE -> Unit
         }
     }
 
@@ -695,11 +939,13 @@ object VideoFrameRenderer {
                         }
                         "IMAGE" -> {
                             if (ov.mediaPath.isNotBlank()) {
-                                val bmp = imageOverlayCache[ov.mediaPath]
-                                    ?: runCatching { android.graphics.BitmapFactory.decodeFile(ov.mediaPath) }.getOrNull()?.also {
-                                        if (imageOverlayCache.size > 8) imageOverlayCache.clear()
-                                        imageOverlayCache[ov.mediaPath] = it
-                                    }
+                                val bmp = synchronized(imageOverlayCache) {
+                                    imageOverlayCache[ov.mediaPath]
+                                        ?: runCatching { android.graphics.BitmapFactory.decodeFile(ov.mediaPath) }.getOrNull()?.also {
+                                            if (imageOverlayCache.size > 8) imageOverlayCache.clear()
+                                            imageOverlayCache[ov.mediaPath] = it
+                                        }
+                                }
                                 if (bmp != null && !bmp.isRecycled) {
                                     val targetW = sz * 1.6f
                                     val targetH = targetW * (bmp.height.toFloat() / bmp.width.coerceAtLeast(1))

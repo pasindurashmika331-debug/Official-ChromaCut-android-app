@@ -162,8 +162,9 @@ fun CanvasPanel(
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Aspect Ratio (Chroma AutoFit)", style = MaterialTheme.typography.titleSmall)
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            AspectRatioPreset.entries.filter { it != AspectRatioPreset.FREE }.forEach { preset ->
-                StudioChip(preset.label, state.aspectRatio == preset, { onUpdateState { it.copy(aspectRatio = preset) } })
+            AspectRatioPreset.entries.forEach { preset ->
+                val lbl = if (preset == AspectRatioPreset.FREE) "Original" else preset.label
+                StudioChip(lbl, state.aspectRatio == preset, { onUpdateState { it.copy(aspectRatio = preset) } })
             }
         }
         Text("Canvas Backdrop Style", style = MaterialTheme.typography.titleSmall)
@@ -536,7 +537,27 @@ fun VideoAudioPanel(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 StudioChip(if (bed.isMuted) "Unmute" else "Mute", bed.isMuted, { patch { it.copy(isMuted = !it.isMuted) } })
                 StudioChip("Voice Enhance", bed.voiceEnhance, { patch { it.copy(voiceEnhance = !it.voiceEnhance, volume = if (!it.voiceEnhance) 1.35f else 1f) } })
+                StudioChip("Split Here", false, {
+                    val bedSpan = (bed.trimEndMs - bed.trimStartMs).coerceAtLeast(100L)
+                    val bedEndTimeline = bed.startOffsetMs + bedSpan
+                    if (playheadMs <= bed.startOffsetMs + 200L || playheadMs >= bedEndTimeline - 200L) {
+                        onMessage("Move playhead inside audio clip to split")
+                    } else {
+                        val splitSrc = bed.trimStartMs + (playheadMs - bed.startOffsetMs)
+                        val left = bed.copy(trimEndMs = splitSrc)
+                        val right = bed.copy(id = UUID.randomUUID().toString(), trimStartMs = splitSrc, startOffsetMs = playheadMs)
+                        onUpdateState { st ->
+                            val list = st.audioTracks.flatMap { if (it.id == bed.id) listOf(left, right) else listOf(it) }
+                            st.copy(audioTracks = list)
+                        }
+                        onSelectAudio(right.id)
+                        onMessage("Audio track split")
+                    }
+                })
             }
+            val maxAudioMs = bed.trimEndMs.coerceAtLeast(bed.trimStartMs + 1000L).toFloat()
+            VideoSlider("Trim In", bed.trimStartMs.toFloat(), 0f, (bed.trimEndMs - 200L).coerceAtLeast(100L).toFloat(), 0f, "ms") { v -> patch { it.copy(trimStartMs = v.toLong()) } }
+            VideoSlider("Trim Out", bed.trimEndMs.toFloat(), (bed.trimStartMs + 200L).coerceAtLeast(100L).toFloat(), (maxAudioMs + 10000f).coerceAtLeast(maxAudioMs), maxAudioMs, "ms") { v -> patch { it.copy(trimEndMs = v.toLong()) } }
             VideoSlider("Volume", bed.volume, 0f, 1.5f, 0.8f, "x", precision = 2) { v -> patch { it.copy(volume = v) } }
             VideoSlider("Speed", bed.speed, 0.5f, 2f, 1f, "x", precision = 2) { v -> patch { it.copy(speed = v) } }
             VideoSlider("Sync Offset", bed.startOffsetMs.toFloat(), 0f, state.totalDurationMs.coerceAtLeast(10000L).toFloat(), 0f, "ms") { v -> patch { it.copy(startOffsetMs = v.toLong()) } }

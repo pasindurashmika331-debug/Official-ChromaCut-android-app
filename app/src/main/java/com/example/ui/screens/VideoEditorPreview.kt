@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RenderEffect
 import android.graphics.Shader
 import android.graphics.SurfaceTexture
@@ -126,6 +127,7 @@ fun VideoEditorPreview(
     playheadMs: Long,
     isPlaying: Boolean,
     isFullscreen: Boolean,
+    previewMaxSide: Int = 640,
     selectedTextId: String?,
     selectedSubtitleId: String?,
     selectedOverlayId: String?,
@@ -135,39 +137,50 @@ fun VideoEditorPreview(
     onDragTextLayer: (String, Float, Float) -> Unit,
     onDragSubtitle: (String, Float, Float) -> Unit,
     onDragOverlay: (String, Float, Float) -> Unit,
+    onPreviewError: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val aspect = (state.aspectRatio.ratio ?: (16f / 9f)).coerceIn(0.45f, 2.4f)
+    val aspect = VideoFrameRenderer.resolveCanvasAspectRatio(state)
     var splitFraction by remember { mutableFloatStateOf(0.5f) }
+    var playbackError by remember(activeWindow?.clip?.id, activeWindow?.clip?.path) { mutableStateOf<String?>(null) }
 
     // Decode freeze frame / raw preview frame for paused pixel-accurate rendering & Before/After compare
     val activeClip = activeWindow?.clip
     val localProgress = if (activeWindow != null) {
         ((playheadMs - activeWindow.startMs).toFloat() / activeWindow.durationMs).coerceIn(0f, 1f)
     } else 0f
-    val sourceTimeMs = remember(activeClip?.id, activeClip?.trimStartMs, activeClip?.trimEndMs, activeClip?.isReversed, playheadMs / 80L) {
+    val sourceProgress = remember(activeClip, localProgress) {
+        if (activeClip == null) 0f
+        else VideoFrameRenderer.mapSpeedCurveProgress(activeClip, localProgress)
+    }
+    val sourceTimeMs = remember(activeClip?.id, activeClip?.trimStartMs, activeClip?.trimEndMs, activeClip?.isReversed, (sourceProgress * 1000f).toInt()) {
         if (activeClip == null) 0L
         else {
             val span = (activeClip.trimEndMs - activeClip.trimStartMs).coerceAtLeast(100L)
-            if (activeClip.isReversed) activeClip.trimEndMs - (localProgress * span).toLong()
-            else activeClip.trimStartMs + (localProgress * span).toLong()
+            if (activeClip.isReversed) activeClip.trimEndMs - (sourceProgress * span).toLong()
+            else activeClip.trimStartMs + (sourceProgress * span).toLong()
         }
     }
 
+    val isBlurEffectOnly = activeClip != null &&
+        activeClip.effect in setOf(VideoEffectType.BLUR, VideoEffectType.GAUSSIAN_BLUR, VideoEffectType.MOTION_BLUR) &&
+        !activeClip.chromaKey.enabled &&
+        activeClip.mask.type == VideoMaskType.NONE &&
+        activeClip.sharpness <= 2f
+    val gpuCanHandleBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && isBlurEffectOnly
+
     val useBitmapProcessor = activeClip != null && (
         activeClip.isFreezeFrame ||
-            VideoFrameRenderer.needsBitmapProcessing(activeClip) ||
             state.beforeAfterCompare ||
-            (!isPlaying && activeClip.cropMarginH > 0.01f) ||
-            (!isPlaying && activeClip.cropMarginV > 0.01f)
+            (VideoFrameRenderer.needsBitmapProcessing(activeClip) && !gpuCanHandleBlur)
         )
 
-    var rawFrameBitmap by remember(activeClip?.id) { mutableStateOf<Bitmap?>(null) }
-    var processedFrameBitmap by remember(activeClip?.id) { mutableStateOf<Bitmap?>(null) }
+    var rawFrameBitmap by remember(activeClip?.id, activeClip?.path) { mutableStateOf<Bitmap?>(null) }
+    var processedFrameBitmap by remember(activeClip?.id, activeClip?.path) { mutableStateOf<Bitmap?>(null) }
     var pipFramesMap by remember { mutableStateOf<Map<String, Bitmap>>(emptyMap()) }
 
-    // Extract raw frame when needed (freeze frame, chroma key, mask, pixelate, rgb split, mirror, compare, or blur BG)
+    // Extract raw frame when needed (freeze frame, chroma key, mask, sharpen, pixel FX, compare, or blur BG)
     LaunchedEffect(
         activeClip?.id,
         activeClip?.path,
@@ -175,6 +188,7 @@ fun VideoEditorPreview(
         sourceTimeMs / 100L,
         useBitmapProcessor,
         state.canvasStyle,
+        previewMaxSide,
     ) {
         if (activeClip == null || activeClip.path.isBlank()) {
             rawFrameBitmap = null
@@ -187,7 +201,7 @@ fun VideoEditorPreview(
             if (activeClip.isFreezeFrame) {
                 runCatching { BitmapFactory.decodeFile(activeClip.path) }.getOrNull()
             } else {
-                VideoEngine.extractFrameAt(activeClip.path, sourceTimeMs, maxSide = 640)
+                VideoEngine.extractFrameAt(activeClip.path, sourceTimeMs, maxSide = previewMaxSide.coerceIn(320, 1280))
             }
         }
         if (bmp != null) {
@@ -198,7 +212,7 @@ fun VideoEditorPreview(
     // Reprocess pixel-level effects whenever any edit slider changes
     LaunchedEffect(rawFrameBitmap, activeClip, localProgress, useBitmapProcessor) {
         val raw = rawFrameBitmap
-        if (raw == null || activeClip == null || !useBitmapProcessor) {
+        if (raw == null || raw.isRecycled || activeClip == null || !useBitmapProcessor) {
             processedFrameBitmap = null
             return@LaunchedEffect
         }
@@ -427,12 +441,35 @@ fun VideoEditorPreview(
                     }
                 }
 
-                // 2. Main Video Layer (TextureView GPU live grading OR processed bitmap for chroma/mask/pixel FX)
+                // 2. Main Video Layer (TextureView GPU live grading with true aspect-ratio Matrix OR processed bitmap)
                 if (state.videoTrackVisible) {
+                    val rotQuarter = ((kf.rotation % 180f) + 180f) % 180f in 45f..135f
+                    val rotFitFactor = if (rotQuarter && activeClip.fitMode != VideoFitMode.FILL) {
+                        val contentUnrot = VideoFrameRenderer.computeContentRect(
+                            viewW = boxW.value,
+                            viewH = boxH.value,
+                            srcW = activeClip.width.toFloat(),
+                            srcH = activeClip.height.toFloat(),
+                            fitMode = activeClip.fitMode,
+                            cropMarginH = activeClip.cropMarginH,
+                            cropMarginV = activeClip.cropMarginV,
+                        )
+                        val contentRot = VideoFrameRenderer.computeContentRect(
+                            viewW = boxW.value,
+                            viewH = boxH.value,
+                            srcW = activeClip.height.toFloat(),
+                            srcH = activeClip.width.toFloat(),
+                            fitMode = activeClip.fitMode,
+                            cropMarginH = activeClip.cropMarginV,
+                            cropMarginV = activeClip.cropMarginH,
+                        )
+                        (contentRot.width / contentUnrot.height.coerceAtLeast(1f)).coerceIn(0.35f, 2.5f)
+                    } else 1f
+
                     val transformModifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
-                            val totalScale = kf.scale.coerceIn(0.25f, 4f) * extraZoom * stabZoom
+                            val totalScale = kf.scale.coerceIn(0.25f, 4f) * extraZoom * stabZoom * rotFitFactor
                             scaleX = (if (activeClip.flipH) -1f else 1f) * totalScale
                             scaleY = (if (activeClip.flipV) -1f else 1f) * totalScale
                             rotationZ = kf.rotation
@@ -445,8 +482,7 @@ fun VideoEditorPreview(
                         LiveTextureVideoPlayer(
                             clip = activeClip,
                             muteAll = state.muteOriginalAudio || state.audioTrackMuted,
-                            clipStartMs = activeWindow.startMs,
-                            playheadMs = playheadMs,
+                            sourceTimeMs = sourceTimeMs,
                             isPlaying = isPlaying,
                             colorMatrix = colorMatrix,
                             blurRadius = if (fxActive && activeClip.effect in setOf(
@@ -454,10 +490,14 @@ fun VideoEditorPreview(
                                 )
                             ) (4f + fxStrength * 26f) else 0f,
                             volumeMultiplier = kf.volume,
+                            onError = { err ->
+                                playbackError = err
+                                onPreviewError(err)
+                            },
                             modifier = transformModifier,
                         )
                     } else if (state.beforeAfterCompare && rawFrameBitmap != null && processedFrameBitmap != null) {
-                        // Before / After split preview
+                        // Before / After split preview — BOTH halves share the exact same transform & natural proportions!
                         val raw = rawFrameBitmap!!
                         val proc = processedFrameBitmap!!
                         val contentScale = if (activeClip.fitMode == VideoFitMode.FILL) ContentScale.Crop else ContentScale.Fit
@@ -472,12 +512,14 @@ fun VideoEditorPreview(
                                 },
                         ) {
                             // Edited right/full
-                            Image(
-                                bitmap = proc.asImageBitmap(),
-                                contentDescription = "Edited frame",
-                                contentScale = contentScale,
-                                modifier = transformModifier,
-                            )
+                            if (!proc.isRecycled) {
+                                Image(
+                                    bitmap = proc.asImageBitmap(),
+                                    contentDescription = "Edited frame",
+                                    contentScale = contentScale,
+                                    modifier = transformModifier,
+                                )
+                            }
                             // Original left clipped region
                             Box(
                                 modifier = Modifier
@@ -485,14 +527,25 @@ fun VideoEditorPreview(
                                     .fillMaxHeight()
                                     .clipToBounds(),
                             ) {
-                                Image(
-                                    bitmap = raw.asImageBitmap(),
-                                    contentDescription = "Original frame",
-                                    contentScale = contentScale,
-                                    modifier = Modifier
-                                        .width(boxW)
-                                        .height(boxH),
-                                )
+                                if (!raw.isRecycled) {
+                                    Image(
+                                        bitmap = raw.asImageBitmap(),
+                                        contentDescription = "Original frame",
+                                        contentScale = contentScale,
+                                        modifier = Modifier
+                                            .width(boxW)
+                                            .height(boxH)
+                                            .graphicsLayer {
+                                                val totalScale = kf.scale.coerceIn(0.25f, 4f) * extraZoom * stabZoom * rotFitFactor
+                                                scaleX = (if (activeClip.flipH) -1f else 1f) * totalScale
+                                                scaleY = (if (activeClip.flipV) -1f else 1f) * totalScale
+                                                rotationZ = kf.rotation
+                                                translationX = kf.posX * size.width + shakeX
+                                                translationY = kf.posY * size.height + shakeY
+                                                alpha = kf.opacity.coerceIn(0f, 1f)
+                                            },
+                                    )
+                                }
                             }
                             // Split divider handle
                             Box(
@@ -527,6 +580,24 @@ fun VideoEditorPreview(
                                 modifier = transformModifier,
                             )
                         }
+                    }
+                }
+
+                // Error indicator banner if media fails to decode/play
+                playbackError?.let { err ->
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = Color.Black.copy(alpha = 0.85f),
+                        border = BorderStroke(1.dp, com.example.ui.theme.StudioCoral),
+                        modifier = Modifier.align(Alignment.Center).padding(12.dp),
+                    ) {
+                        Text(
+                            err,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = com.example.ui.theme.StudioCoral,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
                     }
                 }
 
@@ -629,11 +700,12 @@ fun VideoEditorPreview(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(6.dp),
-                        color = Color.Black.copy(alpha = 0.62f),
+                        color = Color.Black.copy(alpha = 0.65f),
                     ) {
+                        val ratioLabel = if (state.aspectRatio == com.example.data.AspectRatioPreset.FREE) "Original" else state.aspectRatio.label
                         Text(
-                            state.aspectRatio.label,
-                            style = TimecodeTextStyle.copy(fontSize = 10.sp),
+                            "$ratioLabel • ${activeClip.width}×${activeClip.height} • ${activeClip.fitMode.label}",
+                            style = TimecodeTextStyle.copy(fontSize = 9.sp),
                             color = Color.White,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                         )
@@ -741,132 +813,210 @@ private fun DraggableLayerHandle(
 }
 
 /**
- * Hardware-accelerated TextureView + MediaPlayer preview that actually applies
- * ColorMatrixColorFilter grading, GPU RenderEffect blur, transforms, rotations, and volume
- * LIVE in real time (fixing the classic SurfaceView/VideoView punch-through bug!).
+ * Hardware-accelerated TextureView + MediaPlayer preview that:
+ * 1. Applies a proper aspect-ratio Matrix via setTransform() so videos are NEVER stretched.
+ * 2. Applies live crop margins via clipBounds during real-time playback.
+ * 3. Uses a fresh layer Paint on every ColorMatrix change so GPU hardware layers always repaint.
+ * 4. Tears down cleanly via key(clip.id, clip.path) on multi-clip switches.
+ * 5. Surfaces genuine playback errors instead of swallowing them.
  */
 @Composable
 private fun LiveTextureVideoPlayer(
     clip: VideoClipItem,
     muteAll: Boolean,
-    clipStartMs: Long,
-    playheadMs: Long,
+    sourceTimeMs: Long,
     isPlaying: Boolean,
     colorMatrix: android.graphics.ColorMatrix,
     blurRadius: Float,
     volumeMultiplier: Float,
+    onError: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var mediaPlayer by remember(clip.id, clip.path) { mutableStateOf<MediaPlayer?>(null) }
-    var prepared by remember(clip.id, clip.path) { mutableStateOf(false) }
-    var textureRef by remember { mutableStateOf<TextureView?>(null) }
-    val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG) }
+    androidx.compose.runtime.key(clip.id, clip.path) {
+        var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+        var prepared by remember { mutableStateOf(false) }
+        var textureRef by remember { mutableStateOf<TextureView?>(null) }
+        var videoW by remember { mutableStateOf(clip.width.coerceAtLeast(1)) }
+        var videoH by remember { mutableStateOf(clip.height.coerceAtLeast(1)) }
 
-    // Apply LIVE ColorMatrix grading directly to the TextureView hardware layer!
-    LaunchedEffect(textureRef, colorMatrix, blurRadius) {
-        val tv = textureRef ?: return@LaunchedEffect
-        paint.colorFilter = ColorMatrixColorFilter(colorMatrix)
-        tv.setLayerType(View.LAYER_TYPE_HARDWARE, paint)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            tv.setRenderEffect(
-                if (blurRadius > 0.5f) RenderEffect.createBlurEffect(blurRadius, blurRadius, Shader.TileMode.CLAMP)
-                else null
+        fun applyAspectTransform(tv: TextureView, w: Int, h: Int) {
+            if (w <= 0 || h <= 0) return
+            val srcW = if (videoW > 0) videoW.toFloat() else clip.width.toFloat().coerceAtLeast(1f)
+            val srcH = if (videoH > 0) videoH.toFloat() else clip.height.toFloat().coerceAtLeast(1f)
+            val matrix = VideoFrameRenderer.computeTextureTransformMatrix(
+                viewW = w.toFloat(),
+                viewH = h.toFloat(),
+                videoW = srcW,
+                videoH = srcH,
+                fitMode = clip.fitMode,
+                cropMarginH = clip.cropMarginH,
+                cropMarginV = clip.cropMarginV,
             )
+            tv.setTransform(matrix)
+            if (clip.cropMarginH > 0.005f || clip.cropMarginV > 0.005f) {
+                val content = VideoFrameRenderer.computeContentRect(
+                    viewW = w.toFloat(),
+                    viewH = h.toFloat(),
+                    srcW = srcW,
+                    srcH = srcH,
+                    fitMode = clip.fitMode,
+                    cropMarginH = clip.cropMarginH,
+                    cropMarginV = clip.cropMarginV,
+                )
+                tv.clipBounds = Rect(
+                    content.left.roundToInt().coerceIn(0, w),
+                    content.top.roundToInt().coerceIn(0, h),
+                    content.right.roundToInt().coerceIn(0, w),
+                    content.bottom.roundToInt().coerceIn(0, h),
+                )
+            } else {
+                tv.clipBounds = null
+            }
+            tv.invalidate()
         }
-        tv.invalidate()
-    }
 
-    // Manage playback / seeking / speed / volume
-    LaunchedEffect(mediaPlayer, prepared, isPlaying, playheadMs, muteAll, clip.isMuted, clip.volume, clip.speed, volumeMultiplier) {
-        val mp = mediaPlayer ?: return@LaunchedEffect
-        if (!prepared) return@LaunchedEffect
-        val vol = if (muteAll || clip.isMuted) 0f else (clip.volume * volumeMultiplier).coerceIn(0f, 1f)
-        runCatching { mp.setVolume(vol, vol) }
+        // Re-apply aspect ratio transform whenever dimensions, fitMode, or crop margins change
+        LaunchedEffect(textureRef, videoW, videoH, clip.fitMode, clip.cropMarginH, clip.cropMarginV) {
+            val tv = textureRef ?: return@LaunchedEffect
+            applyAspectTransform(tv, tv.width, tv.height)
+        }
 
-        val localMs = (playheadMs - clipStartMs).coerceAtLeast(0L)
-        val span = (clip.trimEndMs - clip.trimStartMs).coerceAtLeast(100L)
-        val targetSrcMs = (
-            if (clip.isReversed) clip.trimEndMs - (localMs * clip.speed).toLong()
-            else clip.trimStartMs + (localMs * clip.speed).toLong()
-            ).coerceIn(0L, clip.sourceDurationMs.coerceAtLeast(100L))
-
-        if (isPlaying) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !clip.isReversed) {
-                runCatching { mp.playbackParams = mp.playbackParams.setSpeed(clip.speed.coerceIn(0.25f, 4f)) }
+        // Apply LIVE ColorMatrix grading with a FRESH Paint object so Android always invalidates the GPU layer
+        LaunchedEffect(textureRef, colorMatrix, blurRadius) {
+            val tv = textureRef ?: return@LaunchedEffect
+            val freshPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                colorFilter = ColorMatrixColorFilter(colorMatrix)
             }
-            if (!mp.isPlaying) {
-                runCatching {
-                    mp.seekTo(targetSrcMs.toInt())
-                    mp.start()
+            tv.setLayerType(View.LAYER_TYPE_HARDWARE, freshPaint)
+            tv.setLayerPaint(freshPaint)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                tv.setRenderEffect(
+                    if (blurRadius > 0.5f) RenderEffect.createBlurEffect(blurRadius, blurRadius, Shader.TileMode.CLAMP)
+                    else null
+                )
+            }
+            tv.invalidate()
+        }
+
+        // Manage playback / seeking / speed / volume synced with mapped sourceTimeMs
+        LaunchedEffect(mediaPlayer, prepared, isPlaying, sourceTimeMs, muteAll, clip.isMuted, clip.volume, clip.speed, volumeMultiplier) {
+            val mp = mediaPlayer ?: return@LaunchedEffect
+            if (!prepared) return@LaunchedEffect
+            val vol = if (muteAll || clip.isMuted) 0f else (clip.volume * volumeMultiplier).coerceIn(0f, 1f)
+            runCatching { mp.setVolume(vol, vol) }
+
+            val targetSrcMs = sourceTimeMs.coerceIn(0L, clip.sourceDurationMs.coerceAtLeast(100L))
+            if (isPlaying) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !clip.isReversed) {
+                    runCatching { mp.playbackParams = mp.playbackParams.setSpeed(clip.speed.coerceIn(0.25f, 4f)) }
                 }
-            } else if (abs(mp.currentPosition - targetSrcMs) > 650) {
-                runCatching { mp.seekTo(targetSrcMs.toInt()) }
-            }
-        } else {
-            if (mp.isPlaying) runCatching { mp.pause() }
-            if (abs(mp.currentPosition - targetSrcMs) > 40) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    runCatching { mp.seekTo(targetSrcMs, MediaPlayer.SEEK_CLOSEST) }
-                } else {
+                if (!mp.isPlaying) {
+                    runCatching {
+                        mp.seekTo(targetSrcMs.toInt())
+                        mp.start()
+                    }
+                } else if (abs(mp.currentPosition - targetSrcMs) > 650) {
                     runCatching { mp.seekTo(targetSrcMs.toInt()) }
                 }
-            }
-        }
-    }
-
-    DisposableEffect(clip.id, clip.path) {
-        onDispose {
-            runCatching { mediaPlayer?.stop() }
-            runCatching { mediaPlayer?.release() }
-            mediaPlayer = null
-            prepared = false
-        }
-    }
-
-    AndroidView(
-        factory = { ctx ->
-            TextureView(ctx).apply {
-                isOpaque = false
-                setLayerType(View.LAYER_TYPE_HARDWARE, paint)
-                textureRef = this
-                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                    override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
-                        if (clip.path.isBlank() || !File(clip.path).exists()) return
-                        val surface = Surface(st)
-                        val mp = MediaPlayer()
-                        mediaPlayer = mp
-                        runCatching {
-                            mp.setSurface(surface)
-                            mp.setDataSource(clip.path)
-                            mp.isLooping = false
-                            mp.setOnPreparedListener {
-                                prepared = true
-                                val initial = clip.trimStartMs.coerceIn(0L, clip.sourceDurationMs.coerceAtLeast(100L))
-                                runCatching { it.seekTo(initial.toInt()) }
-                                if (isPlaying) runCatching { it.start() }
-                            }
-                            mp.prepareAsync()
-                        }
+            } else {
+                if (mp.isPlaying) runCatching { mp.pause() }
+                if (abs(mp.currentPosition - targetSrcMs) > 40) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        runCatching { mp.seekTo(targetSrcMs, MediaPlayer.SEEK_CLOSEST) }
+                    } else {
+                        runCatching { mp.seekTo(targetSrcMs.toInt()) }
                     }
-
-                    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) = Unit
-
-                    override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                        runCatching { mediaPlayer?.release() }
-                        mediaPlayer = null
-                        prepared = false
-                        return true
-                    }
-
-                    override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
                 }
             }
-        },
-        update = { tv ->
-            textureRef = tv
-            paint.colorFilter = ColorMatrixColorFilter(colorMatrix)
-            tv.setLayerType(View.LAYER_TYPE_HARDWARE, paint)
-        },
-        modifier = modifier,
-    )
+        }
+
+        DisposableEffect(Unit) {
+            onDispose {
+                runCatching { mediaPlayer?.stop() }
+                runCatching { mediaPlayer?.release() }
+                mediaPlayer = null
+                prepared = false
+            }
+        }
+
+        AndroidView(
+            factory = { ctx ->
+                TextureView(ctx).apply {
+                    isOpaque = false
+                    val initPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                        colorFilter = ColorMatrixColorFilter(colorMatrix)
+                    }
+                    setLayerType(View.LAYER_TYPE_HARDWARE, initPaint)
+                    textureRef = this
+                    addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+                        applyAspectTransform(v as TextureView, v.width, v.height)
+                    }
+                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                        override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
+                            if (clip.path.isBlank() || !File(clip.path).exists()) {
+                                onError("Video file not found on device")
+                                return
+                            }
+                            applyAspectTransform(this@apply, w, h)
+                            val surface = Surface(st)
+                            val mp = MediaPlayer()
+                            mediaPlayer = mp
+                            runCatching {
+                                mp.setSurface(surface)
+                                mp.setDataSource(clip.path)
+                                mp.isLooping = false
+                                mp.setOnVideoSizeChangedListener { _, vw, vh ->
+                                    if (vw > 0 && vh > 0) {
+                                        // Use normalized display dims when MediaPlayer reports raw rotated dims
+                                        val isClipPortrait = clip.height > clip.width
+                                        val isMpPortrait = vh > vw
+                                        val (nw, nh) = if (isClipPortrait != isMpPortrait) vh to vw else vw to vh
+                                        videoW = nw
+                                        videoH = nh
+                                        applyAspectTransform(this@apply, width, height)
+                                    }
+                                }
+                                mp.setOnErrorListener { _, what, extra ->
+                                    onError("Playback error ($what/$extra)")
+                                    true
+                                }
+                                mp.setOnPreparedListener {
+                                    prepared = true
+                                    val initial = sourceTimeMs.coerceIn(0L, clip.sourceDurationMs.coerceAtLeast(100L))
+                                    runCatching { it.seekTo(initial.toInt()) }
+                                    if (isPlaying) runCatching { it.start() }
+                                    applyAspectTransform(this@apply, width, height)
+                                }
+                                mp.prepareAsync()
+                            }.onFailure { e ->
+                                onError("Unable to open video: ${e.message}")
+                            }
+                        }
+
+                        override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {
+                            applyAspectTransform(this@apply, w, h)
+                        }
+
+                        override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                            runCatching { mediaPlayer?.release() }
+                            mediaPlayer = null
+                            prepared = false
+                            return true
+                        }
+
+                        override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+                    }
+                }
+            },
+            update = { tv ->
+                textureRef = tv
+                val freshPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                    colorFilter = ColorMatrixColorFilter(colorMatrix)
+                }
+                tv.setLayerPaint(freshPaint)
+                applyAspectTransform(tv, tv.width, tv.height)
+            },
+            modifier = modifier,
+        )
+    }
 }

@@ -107,10 +107,12 @@ object VideoEngine {
         try {
             retriever.setDataSource(path)
             val durationUs = (retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 1000L) * 1000L
-            val step = (durationUs / frameCount.coerceAtLeast(1)).coerceAtLeast(100_000L)
-            for (i in 0 until frameCount) {
-                val timeUs = (i * step).coerceAtMost(durationUs)
+            val safeCount = frameCount.coerceAtLeast(1)
+            val step = if (safeCount == 1) durationUs else (durationUs / safeCount).coerceAtLeast(80_000L)
+            for (i in 0 until safeCount) {
+                val timeUs = (i * step).coerceAtMost((durationUs - 50_000L).coerceAtLeast(0L))
                 val frame = retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    ?: retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST)
                 if (frame != null) {
                     val ratio = frame.width.toFloat() / frame.height.coerceAtLeast(1)
                     val targetW = (thumbHeightPx * ratio).toInt().coerceIn(48, 220)
@@ -119,8 +121,19 @@ object VideoEngine {
                     frames.add(scaled)
                 }
             }
-        } catch (_: Exception) {
-            // Leave partial strip if codec fails on a frame
+            if (frames.isEmpty()) {
+                val fallback = retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST)
+                    ?: retriever.getFrameAtTime(-1L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                if (fallback != null) {
+                    val ratio = fallback.width.toFloat() / fallback.height.coerceAtLeast(1)
+                    val targetW = (thumbHeightPx * ratio).toInt().coerceIn(48, 220)
+                    val scaled = Bitmap.createScaledBitmap(fallback, targetW, thumbHeightPx, true)
+                    if (scaled !== fallback) fallback.recycle()
+                    frames.add(scaled)
+                }
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("VideoEngine", "Thumbnail strip failed for $path: ${e.message}")
         } finally {
             runCatching { retriever.release() }
         }

@@ -303,6 +303,15 @@ fun VideoEditorTimeline(
                                         }
                                     }
                                     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.24f)))
+                                } else if (state.videoTrackVisible) {
+                                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            Icons.Rounded.Movie,
+                                            contentDescription = null,
+                                            tint = Color.White.copy(alpha = 0.32f),
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
                                 }
 
                                 // Top clip label + duration

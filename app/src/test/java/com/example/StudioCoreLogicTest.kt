@@ -204,4 +204,99 @@ class StudioCoreLogicTest {
         val est = com.example.engine.VideoExporter.estimateExportBytes(durationMs = 10_000L, bitrateMbps = 8)
         assertTrue(est > 9_000_000L && est < 12_000_000L)
     }
+
+    @Test
+    fun rotatedVideoMetadataNormalizesDisplayDimensions() {
+        assertEquals(1080 to 1920, com.example.engine.VideoFrameRenderer.normalizeDisplayDimensions(1920, 1080, 90))
+        assertEquals(1080 to 1920, com.example.engine.VideoFrameRenderer.normalizeDisplayDimensions(1920, 1080, 270))
+        assertEquals(1920 to 1080, com.example.engine.VideoFrameRenderer.normalizeDisplayDimensions(1920, 1080, 0))
+        assertEquals(1920 to 1080, com.example.engine.VideoFrameRenderer.normalizeDisplayDimensions(1920, 1080, 180))
+    }
+
+    @Test
+    fun originalCanvasMatchesImportedVideoOrientationAndCustomRatios() {
+        val portraitState = VideoEditState(
+            aspectRatio = com.example.data.AspectRatioPreset.FREE,
+            clips = listOf(VideoClipItem(width = 1080, height = 1920)),
+        )
+        assertEquals(9f / 16f, com.example.engine.VideoFrameRenderer.resolveCanvasAspectRatio(portraitState), 0.005f)
+
+        val landscapeState = VideoEditState(
+            aspectRatio = com.example.data.AspectRatioPreset.FREE,
+            clips = listOf(VideoClipItem(width = 1920, height = 1080)),
+        )
+        assertEquals(16f / 9f, com.example.engine.VideoFrameRenderer.resolveCanvasAspectRatio(landscapeState), 0.005f)
+
+        val squareState = VideoEditState(
+            aspectRatio = com.example.data.AspectRatioPreset.FREE,
+            clips = listOf(VideoClipItem(width = 1080, height = 1080)),
+        )
+        assertEquals(1f, com.example.engine.VideoFrameRenderer.resolveCanvasAspectRatio(squareState), 0.005f)
+
+        val cinemaState = VideoEditState(
+            aspectRatio = com.example.data.AspectRatioPreset.FREE,
+            clips = listOf(VideoClipItem(width = 2560, height = 1080)),
+        )
+        assertEquals(2560f / 1080f, com.example.engine.VideoFrameRenderer.resolveCanvasAspectRatio(cinemaState), 0.005f)
+
+        // Export output dims must preserve Original portrait orientation and stay even numbers
+        val (pw, ph) = com.example.engine.VideoExporter.computeOutputDimensions(portraitState, 1080)
+        assertEquals(1080, pw)
+        assertEquals(1920, ph)
+        assertEquals(0, pw % 2)
+        assertEquals(0, ph % 2)
+    }
+
+    @Test
+    fun contentRectPreservesNaturalAspectRatioWithoutStretchingAcrossAllModes() {
+        val cases = listOf(
+            // (viewW, viewH, srcW, srcH)
+            listOf(900f, 1600f, 1920f, 1080f), // 16:9 inside 9:16
+            listOf(1600f, 900f, 1080f, 1920f), // 9:16 inside 16:9
+            listOf(1080f, 1080f, 1920f, 1080f), // 16:9 inside 1:1
+            listOf(1280f, 720f, 1024f, 768f),   // 4:3 inside 16:9
+            listOf(1080f, 1920f, 2390f, 1000f), // 2.39:1 inside 9:16
+        )
+        for ((vw, vh, sw, sh) in cases) {
+            val expectedRatio = sw / sh
+            // FIT (contain) must fit wholly inside view and keep exact source ratio
+            val fit = com.example.engine.VideoFrameRenderer.computeContentRect(vw, vh, sw, sh, com.example.data.VideoFitMode.FIT)
+            assertEquals(expectedRatio, fit.aspectRatio, 0.01f)
+            assertTrue(fit.width <= vw + 0.5f && fit.height <= vh + 0.5f)
+            // ORIGINAL must also keep exact source ratio with zero distortion
+            val orig = com.example.engine.VideoFrameRenderer.computeContentRect(vw, vh, sw, sh, com.example.data.VideoFitMode.ORIGINAL)
+            assertEquals(expectedRatio, orig.aspectRatio, 0.01f)
+            // FILL (cover) must cover full view and keep exact source ratio (proportional crop, never stretch)
+            val fill = com.example.engine.VideoFrameRenderer.computeContentRect(vw, vh, sw, sh, com.example.data.VideoFitMode.FILL)
+            assertEquals(expectedRatio, fill.aspectRatio, 0.01f)
+            assertTrue(fill.width >= vw - 0.5f && fill.height >= vh - 0.5f)
+        }
+        // Cropped 16:9 source with 0.1 side margins keeps exact cropped aspect ratio
+        val cropped = com.example.engine.VideoFrameRenderer.computeContentRect(
+            1000f, 1000f, 1920f, 1080f, com.example.data.VideoFitMode.FIT, cropMarginH = 0.1f, cropMarginV = 0f
+        )
+        val expectedCroppedRatio = (1920f * 0.8f) / 1080f
+        assertEquals(expectedCroppedRatio, cropped.aspectRatio, 0.01f)
+    }
+
+    @Test
+    fun speedCurveProgressIsMonotonicAndBounded() {
+        val clip = VideoClipItem(
+            speedCurvePreset = com.example.data.SpeedCurvePreset.HERO,
+            speedCurvePoints = com.example.data.SpeedCurvePreset.HERO.points,
+        )
+        assertEquals(0f, com.example.engine.VideoFrameRenderer.mapSpeedCurveProgress(clip, 0f), 0.001f)
+        assertEquals(1f, com.example.engine.VideoFrameRenderer.mapSpeedCurveProgress(clip, 1f), 0.001f)
+        var prev = -0.01f
+        for (i in 0..20) {
+            val p = i / 20f
+            val mapped = com.example.engine.VideoFrameRenderer.mapSpeedCurveProgress(clip, p)
+            assertTrue("Expected monotonic >= $prev, got $mapped", mapped >= prev)
+            assertTrue(mapped in 0f..1f)
+            prev = mapped
+        }
+        // Normal curve is exact identity
+        val normal = VideoClipItem()
+        assertEquals(0.42f, com.example.engine.VideoFrameRenderer.mapSpeedCurveProgress(normal, 0.42f), 0.001f)
+    }
 }

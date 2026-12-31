@@ -48,6 +48,8 @@ import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Title
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VideoSettings
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material.icons.rounded.ZoomOut
 import androidx.compose.material3.Button
@@ -106,6 +108,7 @@ fun VideoEditorScreen(
     onReplaceClip: (String) -> Unit,
     onCopyClip: (VideoClipItem) -> Unit,
     onPasteClip: () -> Unit,
+    onCopyClipThumbnails: (String, String) -> Unit = { _, _ -> },
     onImportImageOverlay: () -> Unit,
     onImportVideoOverlay: () -> Unit,
     onImportAudioBed: () -> Unit,
@@ -123,6 +126,7 @@ fun VideoEditorScreen(
     var isPlaying by remember { mutableStateOf(false) }
     var isFullscreen by remember { mutableStateOf(false) }
     var timelineZoom by remember { mutableFloatStateOf(52f) }
+    var previewMaxSide by remember { mutableStateOf(640) }
     var activeCategory by remember { mutableStateOf(VideoToolCategory.EDIT) }
     var panelExpanded by remember { mutableStateOf(true) }
 
@@ -206,7 +210,14 @@ fun VideoEditorScreen(
             onMessage("Move playhead away from clip edges to split")
             return
         }
-        val srcSplit = win.clip.trimStartMs + (offset * win.clip.speed).toLong()
+        val progress = (offset.toFloat() / win.durationMs.coerceAtLeast(1L)).coerceIn(0f, 1f)
+        val mapped = com.example.engine.VideoFrameRenderer.mapSpeedCurveProgress(win.clip, progress)
+        val srcSpan = (win.clip.trimEndMs - win.clip.trimStartMs).coerceAtLeast(200L)
+        val srcSplit = if (win.clip.isReversed) {
+            (win.clip.trimEndMs - (mapped * srcSpan).toLong()).coerceIn(win.clip.trimStartMs + 100L, win.clip.trimEndMs - 100L)
+        } else {
+            (win.clip.trimStartMs + (mapped * srcSpan).toLong()).coerceIn(win.clip.trimStartMs + 100L, win.clip.trimEndMs - 100L)
+        }
         val left = win.clip.copy(trimEndMs = srcSplit)
         val right = win.clip.copy(id = UUID.randomUUID().toString(), trimStartMs = srcSplit)
         onUpdateState(true) { st ->
@@ -215,6 +226,7 @@ fun VideoEditorScreen(
             list.add(win.clipIndex + 1, right)
             st.copy(clips = list)
         }
+        onCopyClipThumbnails(win.clip.id, right.id)
         selectedClipId = right.id
         onMessage("Clip split")
     }
@@ -297,6 +309,7 @@ fun VideoEditorScreen(
             playheadMs = playheadMs,
             isPlaying = isPlaying,
             isFullscreen = isFullscreen,
+            previewMaxSide = previewMaxSide,
             selectedTextId = selectedTextId,
             selectedSubtitleId = selectedSubtitleId,
             selectedOverlayId = selectedOverlayId,
@@ -327,6 +340,7 @@ fun VideoEditorScreen(
                     })
                 }
             },
+            onPreviewError = { onMessage(it) },
             modifier = if (isFullscreen) Modifier.weight(1f) else Modifier.weight(0.95f),
         )
 
@@ -374,6 +388,42 @@ fun VideoEditorScreen(
                             )
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            val isMuted = videoState.muteOriginalAudio && videoState.audioTrackMuted
+                            IconButton(
+                                onClick = {
+                                    val next = !isMuted
+                                    onUpdateState(false) { it.copy(muteOriginalAudio = next, audioTrackMuted = next) }
+                                },
+                                modifier = Modifier.testTag("video_mute_toggle"),
+                            ) {
+                                Icon(
+                                    if (isMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                                    contentDescription = if (isMuted) "Unmute audio" else "Mute audio",
+                                    tint = if (isMuted) com.example.ui.theme.StudioCoral else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = ObsidianBg,
+                                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline),
+                                modifier = Modifier
+                                    .clickable {
+                                        previewMaxSide = when (previewMaxSide) {
+                                            360 -> 640
+                                            640 -> 960
+                                            else -> 360
+                                        }
+                                    }
+                                    .padding(horizontal = 2.dp),
+                            ) {
+                                Text(
+                                    when (previewMaxSide) { 360 -> "LOW"; 640 -> "MED"; else -> "HD" },
+                                    style = TimecodeTextStyle.copy(fontSize = 9.sp),
+                                    color = PrecisionCyan,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 3.dp),
+                                )
+                            }
                             IconButton(onClick = { isPlaying = false; playheadMs = (playheadMs - 33L).coerceAtLeast(0L) }) {
                                 Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous frame", modifier = Modifier.size(18.dp))
                             }
@@ -526,6 +576,7 @@ fun VideoEditorScreen(
                                                     if (idx >= 0) list.add(idx + 1, copy) else list.add(copy)
                                                     st.copy(clips = list)
                                                 }
+                                                onCopyClipThumbnails(selectedClip.id, copy.id)
                                                 selectedClipId = copy.id
                                             },
                                             onCopy = { onCopyClip(selectedClip) },

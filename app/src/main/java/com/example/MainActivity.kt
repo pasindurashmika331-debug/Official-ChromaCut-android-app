@@ -312,6 +312,7 @@ fun ChromaCutApp(vm: StudioViewModel) {
                             },
                             onCopyClip = { vm.copyVideoClip(it) },
                             onPasteClip = { vm.pasteVideoClip() },
+                            onCopyClipThumbnails = { src, dst -> vm.copyClipThumbnails(src, dst) },
                             onImportImageOverlay = {
                                 imageOverlayPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                             },
