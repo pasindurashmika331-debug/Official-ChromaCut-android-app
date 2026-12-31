@@ -60,6 +60,7 @@ fun ExportBottomSheet(
     preferences: StudioPreferences,
     capabilities: DeviceVideoCapabilities,
     exportState: ExportProgressState,
+    videoDurationMs: Long = 0L,
     onExportPhoto: (PhotoExportFormat, Int, Int, Boolean) -> Unit,
     onExportVideo: (com.example.data.VideoResolutionOption, Int, Int) -> Unit,
     onExportAudio: () -> Unit,
@@ -229,8 +230,11 @@ fun ExportBottomSheet(
                                     StudioChip(lbl, videoBitrate == b, { videoBitrate = b })
                                 }
                             }
+                            val estBytes = remember(videoDurationMs, videoBitrate) {
+                                com.example.engine.VideoExporter.estimateExportBytes(videoDurationMs, videoBitrate)
+                            }
                             Text(
-                                "Encodes H.264 MP4 on-device and saves to Movies/ChromaCut.",
+                                "Estimated size: ~${com.example.viewmodel.formatBytes(estBytes)} • Encodes H.264 MP4 on-device and saves to Movies/ChromaCut. (Multi-clip/effect transcodes render video frames; lossless single-clip trims preserve original audio.)",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

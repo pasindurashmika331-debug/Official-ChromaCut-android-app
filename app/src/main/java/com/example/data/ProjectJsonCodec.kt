@@ -291,8 +291,26 @@ object ProjectJsonCodec {
 
     fun encodeVideoState(state: VideoEditState): String = JSONObject().apply {
         put("aspectRatio", state.aspectRatio.name)
+        put("canvasStyle", state.canvasStyle.name)
+        put("canvasColorArgb", state.canvasColorArgb)
+        put("canvasGradientStartArgb", state.canvasGradientStartArgb)
+        put("canvasGradientEndArgb", state.canvasGradientEndArgb)
         put("muteOriginalAudio", state.muteOriginalAudio)
         put("stabilizationPreview", state.stabilizationPreview)
+        put("snapEnabled", state.snapEnabled)
+        put("videoTrackVisible", state.videoTrackVisible)
+        put("videoTrackLocked", state.videoTrackLocked)
+        put("overlayTrackVisible", state.overlayTrackVisible)
+        put("overlayTrackLocked", state.overlayTrackLocked)
+        put("textTrackVisible", state.textTrackVisible)
+        put("textTrackLocked", state.textTrackLocked)
+        put("captionTrackVisible", state.captionTrackVisible)
+        put("captionTrackLocked", state.captionTrackLocked)
+        put("audioTrackMuted", state.audioTrackMuted)
+        put("audioTrackLocked", state.audioTrackLocked)
+        put("favoriteFilters", JSONArray().apply { state.favoriteFilters.forEach { put(it) } })
+        put("quickEditMode", state.quickEditMode)
+        put("beforeAfterCompare", state.beforeAfterCompare)
         put("clips", JSONArray().apply {
             state.clips.forEach { c ->
                 put(JSONObject().apply {
@@ -303,19 +321,32 @@ object ProjectJsonCodec {
                     put("trimStartMs", c.trimStartMs)
                     put("trimEndMs", c.trimEndMs)
                     put("speed", c.speed.toDouble())
+                    put("speedCurvePreset", c.speedCurvePreset.name)
+                    put("speedCurvePoints", JSONArray().apply { c.speedCurvePoints.forEach { put(it.toDouble()) } })
                     put("volume", c.volume.toDouble())
                     put("isMuted", c.isMuted)
+                    put("fadeInMs", c.fadeInMs)
+                    put("fadeOutMs", c.fadeOutMs)
                     put("isReversed", c.isReversed)
                     put("isFreezeFrame", c.isFreezeFrame)
                     put("rotationDeg", c.rotationDeg)
                     put("flipH", c.flipH)
                     put("flipV", c.flipV)
+                    put("fitMode", c.fitMode.name)
+                    put("posX", c.posX.toDouble())
+                    put("posY", c.posY.toDouble())
                     put("zoomScale", c.zoomScale.toDouble())
+                    put("cropMarginH", c.cropMarginH.toDouble())
+                    put("cropMarginV", c.cropMarginV.toDouble())
                     put("cropPreset", c.cropPreset.name)
                     put("transitionAfter", c.transitionAfter.name)
                     put("transitionDurationMs", c.transitionDurationMs)
                     put("effect", c.effect.name)
+                    put("effectIntensity", c.effectIntensity.toDouble())
+                    put("effectStartFraction", c.effectStartFraction.toDouble())
+                    put("effectEndFraction", c.effectEndFraction.toDouble())
                     put("filterPreset", c.filterPreset.name)
+                    put("filterIntensity", c.filterIntensity.toDouble())
                     put("brightness", c.brightness.toDouble())
                     put("contrast", c.contrast.toDouble())
                     put("saturation", c.saturation.toDouble())
@@ -324,9 +355,82 @@ object ProjectJsonCodec {
                     put("tint", c.tint.toDouble())
                     put("highlights", c.highlights.toDouble())
                     put("shadows", c.shadows.toDouble())
+                    put("whites", c.whites.toDouble())
+                    put("blacks", c.blacks.toDouble())
+                    put("sharpness", c.sharpness.toDouble())
+                    put("clarity", c.clarity.toDouble())
+                    put("vibrance", c.vibrance.toDouble())
+                    put("hue", c.hue.toDouble())
                     put("gamma", c.gamma.toDouble())
+                    put("fade", c.fade.toDouble())
+                    put("vignette", c.vignette.toDouble())
+                    put("grain", c.grain.toDouble())
+                    put("opacity", c.opacity.toDouble())
+                    put("blendMode", c.blendMode.name)
+                    put("mask", JSONObject().apply {
+                        put("type", c.mask.type.name)
+                        put("centerX", c.mask.centerX.toDouble())
+                        put("centerY", c.mask.centerY.toDouble())
+                        put("width", c.mask.width.toDouble())
+                        put("height", c.mask.height.toDouble())
+                        put("rotationDeg", c.mask.rotationDeg.toDouble())
+                        put("feather", c.mask.feather.toDouble())
+                        put("opacity", c.mask.opacity.toDouble())
+                        put("inverted", c.mask.inverted)
+                    })
+                    put("chromaKey", JSONObject().apply {
+                        put("enabled", c.chromaKey.enabled)
+                        put("keyColorArgb", c.chromaKey.keyColorArgb)
+                        put("intensity", c.chromaKey.intensity.toDouble())
+                        put("edgeFeather", c.chromaKey.edgeFeather.toDouble())
+                        put("replacementColorArgb", c.chromaKey.replacementColorArgb)
+                    })
+                    put("keyframes", JSONArray().apply {
+                        c.keyframes.forEach { k ->
+                            put(JSONObject().apply {
+                                put("id", k.id)
+                                put("timeFraction", k.timeFraction.toDouble())
+                                put("posX", k.posX.toDouble())
+                                put("posY", k.posY.toDouble())
+                                put("scale", k.scale.toDouble())
+                                put("rotation", k.rotation.toDouble())
+                                put("opacity", k.opacity.toDouble())
+                                put("volume", k.volume.toDouble())
+                                put("brightness", k.brightness.toDouble())
+                                put("easing", k.easing.name)
+                            })
+                        }
+                    })
                     put("width", c.width)
                     put("height", c.height)
+                })
+            }
+        })
+        put("textLayers", JSONArray().apply {
+            state.textLayers.forEach { t ->
+                put(JSONObject().apply {
+                    put("id", t.id)
+                    put("text", t.text)
+                    put("startMs", t.startMs)
+                    put("endMs", t.endMs)
+                    put("font", t.font.name)
+                    put("sizeSp", t.sizeSp.toDouble())
+                    put("colorArgb", t.colorArgb)
+                    put("bgColorArgb", t.bgColorArgb)
+                    put("bgOpacity", t.bgOpacity.toDouble())
+                    put("outlineColorArgb", t.outlineColorArgb)
+                    put("hasOutline", t.hasOutline)
+                    put("hasShadow", t.hasShadow)
+                    put("isBold", t.isBold)
+                    put("isItalic", t.isItalic)
+                    put("isUnderline", t.isUnderline)
+                    put("align", t.align.name)
+                    put("letterSpacing", t.letterSpacing.toDouble())
+                    put("rotationDeg", t.rotationDeg.toDouble())
+                    put("opacity", t.opacity.toDouble())
+                    put("xFraction", t.xFraction.toDouble())
+                    put("yFraction", t.yFraction.toDouble())
+                    put("animation", t.animation.name)
                 })
             }
         })
@@ -354,13 +458,20 @@ object ProjectJsonCodec {
             state.overlays.forEach { o ->
                 put(JSONObject().apply {
                     put("id", o.id)
+                    put("kind", o.kind)
                     put("emoji", o.emoji)
+                    put("shapeType", o.shapeType.name)
+                    put("colorArgb", o.colorArgb)
+                    put("mediaPath", o.mediaPath)
                     put("startMs", o.startMs)
                     put("endMs", o.endMs)
                     put("xFraction", o.xFraction.toDouble())
                     put("yFraction", o.yFraction.toDouble())
                     put("scale", o.scale.toDouble())
+                    put("rotationDeg", o.rotationDeg.toDouble())
                     put("opacity", o.opacity.toDouble())
+                    put("blendMode", o.blendMode.name)
+                    put("animation", o.animation.name)
                 })
             }
         })
@@ -374,9 +485,13 @@ object ProjectJsonCodec {
                     put("trimStartMs", a.trimStartMs)
                     put("trimEndMs", a.trimEndMs)
                     put("volume", a.volume.toDouble())
+                    put("speed", a.speed.toDouble())
                     put("fadeInMs", a.fadeInMs)
                     put("fadeOutMs", a.fadeOutMs)
                     put("isMuted", a.isMuted)
+                    put("isVoiceOver", a.isVoiceOver)
+                    put("voiceEnhance", a.voiceEnhance)
+                    put("waveform", JSONArray().apply { a.waveform.forEach { put(it.toDouble()) } })
                 })
             }
         })
@@ -389,6 +504,56 @@ object ProjectJsonCodec {
             if (clipsArr != null) {
                 for (i in 0 until clipsArr.length()) {
                     val c = clipsArr.getJSONObject(i)
+                    val curveArr = c.optJSONArray("speedCurvePoints")
+                    val curvePts = if (curveArr != null && curveArr.length() > 0) {
+                        List(curveArr.length()) { idx -> curveArr.optDouble(idx, 1.0).toFloat() }
+                    } else listOf(1f, 1f, 1f, 1f, 1f)
+                    val mObj = c.optJSONObject("mask")
+                    val mask = if (mObj != null) {
+                        VideoMaskConfig(
+                            type = enumOrDefault(mObj.optString("type"), VideoMaskType.NONE),
+                            centerX = mObj.optDouble("centerX", 0.5).toFloat(),
+                            centerY = mObj.optDouble("centerY", 0.5).toFloat(),
+                            width = mObj.optDouble("width", 0.7).toFloat(),
+                            height = mObj.optDouble("height", 0.7).toFloat(),
+                            rotationDeg = mObj.optDouble("rotationDeg", 0.0).toFloat(),
+                            feather = mObj.optDouble("feather", 0.08).toFloat(),
+                            opacity = mObj.optDouble("opacity", 1.0).toFloat(),
+                            inverted = mObj.optBoolean("inverted", false),
+                        )
+                    } else VideoMaskConfig()
+                    val ckObj = c.optJSONObject("chromaKey")
+                    val chromaKey = if (ckObj != null) {
+                        ChromaKeyConfig(
+                            enabled = ckObj.optBoolean("enabled", false),
+                            keyColorArgb = ckObj.optLong("keyColorArgb", 0xFF00C853),
+                            intensity = ckObj.optDouble("intensity", 38.0).toFloat(),
+                            edgeFeather = ckObj.optDouble("edgeFeather", 18.0).toFloat(),
+                            replacementColorArgb = ckObj.optLong("replacementColorArgb", 0xFF0A0B0E),
+                        )
+                    } else ChromaKeyConfig()
+                    val kfArr = c.optJSONArray("keyframes")
+                    val kfs = buildList {
+                        if (kfArr != null) {
+                            for (ki in 0 until kfArr.length()) {
+                                val k = kfArr.getJSONObject(ki)
+                                add(
+                                    VideoKeyframe(
+                                        id = k.optString("id"),
+                                        timeFraction = k.optDouble("timeFraction", 0.0).toFloat(),
+                                        posX = k.optDouble("posX", 0.0).toFloat(),
+                                        posY = k.optDouble("posY", 0.0).toFloat(),
+                                        scale = k.optDouble("scale", 1.0).toFloat(),
+                                        rotation = k.optDouble("rotation", 0.0).toFloat(),
+                                        opacity = k.optDouble("opacity", 1.0).toFloat(),
+                                        volume = k.optDouble("volume", 1.0).toFloat(),
+                                        brightness = k.optDouble("brightness", 0.0).toFloat(),
+                                        easing = enumOrDefault(k.optString("easing"), KeyframeEasing.EASE_IN_OUT),
+                                    )
+                                )
+                            }
+                        }
+                    }
                     add(
                         VideoClipItem(
                             id = c.optString("id"),
@@ -398,19 +563,32 @@ object ProjectJsonCodec {
                             trimStartMs = c.optLong("trimStartMs", 0L),
                             trimEndMs = c.optLong("trimEndMs", 5000L),
                             speed = c.optDouble("speed", 1.0).toFloat(),
+                            speedCurvePreset = enumOrDefault(c.optString("speedCurvePreset"), SpeedCurvePreset.NORMAL),
+                            speedCurvePoints = curvePts,
                             volume = c.optDouble("volume", 1.0).toFloat(),
                             isMuted = c.optBoolean("isMuted", false),
+                            fadeInMs = c.optLong("fadeInMs", 0L),
+                            fadeOutMs = c.optLong("fadeOutMs", 0L),
                             isReversed = c.optBoolean("isReversed", false),
                             isFreezeFrame = c.optBoolean("isFreezeFrame", false),
                             rotationDeg = c.optInt("rotationDeg", 0),
                             flipH = c.optBoolean("flipH", false),
                             flipV = c.optBoolean("flipV", false),
+                            fitMode = enumOrDefault(c.optString("fitMode"), VideoFitMode.FIT),
+                            posX = c.optDouble("posX", 0.0).toFloat(),
+                            posY = c.optDouble("posY", 0.0).toFloat(),
                             zoomScale = c.optDouble("zoomScale", 1.0).toFloat(),
+                            cropMarginH = c.optDouble("cropMarginH", 0.0).toFloat(),
+                            cropMarginV = c.optDouble("cropMarginV", 0.0).toFloat(),
                             cropPreset = enumOrDefault(c.optString("cropPreset"), AspectRatioPreset.LANDSCAPE_16_9),
                             transitionAfter = enumOrDefault(c.optString("transitionAfter"), TransitionType.NONE),
                             transitionDurationMs = c.optLong("transitionDurationMs", 600L),
                             effect = enumOrDefault(c.optString("effect"), VideoEffectType.NONE),
+                            effectIntensity = c.optDouble("effectIntensity", 75.0).toFloat(),
+                            effectStartFraction = c.optDouble("effectStartFraction", 0.0).toFloat(),
+                            effectEndFraction = c.optDouble("effectEndFraction", 1.0).toFloat(),
                             filterPreset = enumOrDefault(c.optString("filterPreset"), PhotoFilterPreset.ORIGINAL),
+                            filterIntensity = c.optDouble("filterIntensity", 100.0).toFloat(),
                             brightness = c.optDouble("brightness", 0.0).toFloat(),
                             contrast = c.optDouble("contrast", 0.0).toFloat(),
                             saturation = c.optDouble("saturation", 0.0).toFloat(),
@@ -419,9 +597,57 @@ object ProjectJsonCodec {
                             tint = c.optDouble("tint", 0.0).toFloat(),
                             highlights = c.optDouble("highlights", 0.0).toFloat(),
                             shadows = c.optDouble("shadows", 0.0).toFloat(),
+                            whites = c.optDouble("whites", 0.0).toFloat(),
+                            blacks = c.optDouble("blacks", 0.0).toFloat(),
+                            sharpness = c.optDouble("sharpness", 0.0).toFloat(),
+                            clarity = c.optDouble("clarity", 0.0).toFloat(),
+                            vibrance = c.optDouble("vibrance", 0.0).toFloat(),
+                            hue = c.optDouble("hue", 0.0).toFloat(),
                             gamma = c.optDouble("gamma", 0.0).toFloat(),
+                            fade = c.optDouble("fade", 0.0).toFloat(),
+                            vignette = c.optDouble("vignette", 0.0).toFloat(),
+                            grain = c.optDouble("grain", 0.0).toFloat(),
+                            opacity = c.optDouble("opacity", 1.0).toFloat(),
+                            blendMode = enumOrDefault(c.optString("blendMode"), VideoBlendMode.NORMAL),
+                            mask = mask,
+                            chromaKey = chromaKey,
+                            keyframes = kfs,
                             width = c.optInt("width", 1280),
                             height = c.optInt("height", 720),
+                        )
+                    )
+                }
+            }
+        }
+        val textArr = j.optJSONArray("textLayers")
+        val textLayers = buildList {
+            if (textArr != null) {
+                for (i in 0 until textArr.length()) {
+                    val t = textArr.getJSONObject(i)
+                    add(
+                        VideoTextLayer(
+                            id = t.optString("id"),
+                            text = t.optString("text", "Title"),
+                            startMs = t.optLong("startMs", 0L),
+                            endMs = t.optLong("endMs", 3500L),
+                            font = enumOrDefault(t.optString("font"), TextFontOption.SPACE_GROTESK),
+                            sizeSp = t.optDouble("sizeSp", 30.0).toFloat(),
+                            colorArgb = t.optLong("colorArgb", 0xFFFFFFFF),
+                            bgColorArgb = t.optLong("bgColorArgb", 0x00000000),
+                            bgOpacity = t.optDouble("bgOpacity", 0.0).toFloat(),
+                            outlineColorArgb = t.optLong("outlineColorArgb", 0xFF000000),
+                            hasOutline = t.optBoolean("hasOutline", false),
+                            hasShadow = t.optBoolean("hasShadow", true),
+                            isBold = t.optBoolean("isBold", true),
+                            isItalic = t.optBoolean("isItalic", false),
+                            isUnderline = t.optBoolean("isUnderline", false),
+                            align = enumOrDefault(t.optString("align"), TextAlignMode.CENTER),
+                            letterSpacing = t.optDouble("letterSpacing", 0.0).toFloat(),
+                            rotationDeg = t.optDouble("rotationDeg", 0.0).toFloat(),
+                            opacity = t.optDouble("opacity", 1.0).toFloat(),
+                            xFraction = t.optDouble("xFraction", 0.5).toFloat(),
+                            yFraction = t.optDouble("yFraction", 0.45).toFloat(),
+                            animation = enumOrDefault(t.optString("animation"), SubtitleAnimation.POP),
                         )
                     )
                 }
@@ -461,13 +687,20 @@ object ProjectJsonCodec {
                     add(
                         VideoOverlaySticker(
                             id = o.optString("id"),
+                            kind = o.optString("kind", "EMOJI"),
                             emoji = o.optString("emoji", "🎬"),
+                            shapeType = enumOrDefault(o.optString("shapeType"), StickerShapeType.STAR),
+                            colorArgb = o.optLong("colorArgb", 0xFFFF8F42),
+                            mediaPath = o.optString("mediaPath", ""),
                             startMs = o.optLong("startMs", 0L),
                             endMs = o.optLong("endMs", 4000L),
-                            xFraction = o.optDouble("xFraction", 0.82).toFloat(),
-                            yFraction = o.optDouble("yFraction", 0.2).toFloat(),
+                            xFraction = o.optDouble("xFraction", 0.78).toFloat(),
+                            yFraction = o.optDouble("yFraction", 0.24).toFloat(),
                             scale = o.optDouble("scale", 1.0).toFloat(),
+                            rotationDeg = o.optDouble("rotationDeg", 0.0).toFloat(),
                             opacity = o.optDouble("opacity", 1.0).toFloat(),
+                            blendMode = enumOrDefault(o.optString("blendMode"), VideoBlendMode.NORMAL),
+                            animation = enumOrDefault(o.optString("animation"), SubtitleAnimation.NONE),
                         )
                     )
                 }
@@ -478,6 +711,12 @@ object ProjectJsonCodec {
             if (audioArr != null) {
                 for (i in 0 until audioArr.length()) {
                     val a = audioArr.getJSONObject(i)
+                    val wfArr = a.optJSONArray("waveform")
+                    val wf = buildList {
+                        if (wfArr != null) {
+                            for (wi in 0 until wfArr.length()) add(wfArr.optDouble(wi, 0.2).toFloat())
+                        }
+                    }
                     add(
                         VideoAudioBed(
                             id = a.optString("id"),
@@ -487,22 +726,51 @@ object ProjectJsonCodec {
                             trimStartMs = a.optLong("trimStartMs", 0L),
                             trimEndMs = a.optLong("trimEndMs", 10000L),
                             volume = a.optDouble("volume", 0.8).toFloat(),
+                            speed = a.optDouble("speed", 1.0).toFloat(),
                             fadeInMs = a.optLong("fadeInMs", 500L),
                             fadeOutMs = a.optLong("fadeOutMs", 500L),
                             isMuted = a.optBoolean("isMuted", false),
+                            isVoiceOver = a.optBoolean("isVoiceOver", false),
+                            voiceEnhance = a.optBoolean("voiceEnhance", false),
+                            waveform = wf,
                         )
                     )
                 }
             }
         }
+        val favArr = j.optJSONArray("favoriteFilters")
+        val favs = buildList {
+            if (favArr != null) {
+                for (fi in 0 until favArr.length()) add(favArr.optString(fi))
+            }
+        }
         VideoEditState(
             aspectRatio = enumOrDefault(j.optString("aspectRatio"), AspectRatioPreset.LANDSCAPE_16_9),
+            canvasStyle = enumOrDefault(j.optString("canvasStyle"), VideoCanvasStyle.SOLID),
+            canvasColorArgb = j.optLong("canvasColorArgb", 0xFF0A0B0E),
+            canvasGradientStartArgb = j.optLong("canvasGradientStartArgb", 0xFF1A1D26),
+            canvasGradientEndArgb = j.optLong("canvasGradientEndArgb", 0xFF0A0B0E),
             clips = clips,
+            textLayers = textLayers,
             subtitles = subs,
             overlays = overlays,
             audioTracks = audios,
             muteOriginalAudio = j.optBoolean("muteOriginalAudio", false),
             stabilizationPreview = j.optBoolean("stabilizationPreview", false),
+            snapEnabled = j.optBoolean("snapEnabled", true),
+            videoTrackVisible = j.optBoolean("videoTrackVisible", true),
+            videoTrackLocked = j.optBoolean("videoTrackLocked", false),
+            overlayTrackVisible = j.optBoolean("overlayTrackVisible", true),
+            overlayTrackLocked = j.optBoolean("overlayTrackLocked", false),
+            textTrackVisible = j.optBoolean("textTrackVisible", true),
+            textTrackLocked = j.optBoolean("textTrackLocked", false),
+            captionTrackVisible = j.optBoolean("captionTrackVisible", true),
+            captionTrackLocked = j.optBoolean("captionTrackLocked", false),
+            audioTrackMuted = j.optBoolean("audioTrackMuted", false),
+            audioTrackLocked = j.optBoolean("audioTrackLocked", false),
+            favoriteFilters = favs,
+            quickEditMode = j.optBoolean("quickEditMode", false),
+            beforeAfterCompare = j.optBoolean("beforeAfterCompare", false),
         )
     }.getOrDefault(VideoEditState())
 
@@ -580,7 +848,7 @@ object ProjectJsonCodec {
         )
     }.getOrDefault(AudioEditState())
 
-    // --- Real SRT Subtitle Parser ---
+    // --- Real SRT Subtitle Parser & Exporter ---
 
     fun parseSrt(content: String): List<SubtitleItem> {
         val results = mutableListOf<SubtitleItem>()
@@ -601,6 +869,26 @@ object ProjectJsonCodec {
             }
         }
         return results
+    }
+
+    fun exportSrt(subtitles: List<SubtitleItem>): String {
+        val sorted = subtitles.sortedBy { it.startMs }
+        return buildString {
+            sorted.forEachIndexed { idx, sub ->
+                append(idx + 1).append('\n')
+                append(formatSrtTime(sub.startMs)).append(" --> ").append(formatSrtTime(sub.endMs)).append('\n')
+                append(sub.text.trim()).append("\n\n")
+            }
+        }
+    }
+
+    private fun formatSrtTime(ms: Long): String {
+        val clamped = ms.coerceAtLeast(0L)
+        val hours = clamped / 3600_000L
+        val mins = (clamped % 3600_000L) / 60_000L
+        val secs = (clamped % 60_000L) / 1000L
+        val millis = clamped % 1000L
+        return "%02d:%02d:%02d,%03d".format(hours, mins, secs, millis)
     }
 
     private inline fun <reified T : Enum<T>> enumOrDefault(name: String, default: T): T =

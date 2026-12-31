@@ -121,4 +121,87 @@ class StudioCoreLogicTest {
         assertEquals("Welcome to ChromaCut", parsed[0].text)
         assertEquals("Edit locally on device", parsed[1].text)
     }
+
+    @Test
+    fun upgradedVideoFeaturesRoundTripAndSrtExportWork() {
+        val original = VideoEditState(
+            canvasStyle = com.example.data.VideoCanvasStyle.BLUR_BG,
+            quickEditMode = true,
+            favoriteFilters = listOf("TEAL_ORANGE", "NOIR"),
+            clips = listOf(
+                VideoClipItem(
+                    path = "/tmp/pro.mp4",
+                    title = "Hero",
+                    sourceDurationMs = 10000L,
+                    trimStartMs = 0L,
+                    trimEndMs = 8000L,
+                    speedCurvePreset = com.example.data.SpeedCurvePreset.HERO,
+                    speedCurvePoints = listOf(1f, 2f, 0.5f, 2f, 1f),
+                    whites = 15f,
+                    blacks = -10f,
+                    clarity = 22f,
+                    vibrance = 18f,
+                    fade = 12f,
+                    vignette = 30f,
+                    grain = 14f,
+                    mask = com.example.data.VideoMaskConfig(
+                        type = com.example.data.VideoMaskType.CIRCLE,
+                        feather = 0.15f,
+                        inverted = true,
+                    ),
+                    chromaKey = com.example.data.ChromaKeyConfig(
+                        enabled = true,
+                        intensity = 45f,
+                        edgeFeather = 22f,
+                    ),
+                    keyframes = listOf(
+                        com.example.data.VideoKeyframe(timeFraction = 0f, scale = 1f, opacity = 0f, easing = com.example.data.KeyframeEasing.LINEAR),
+                        com.example.data.VideoKeyframe(timeFraction = 1f, scale = 2f, opacity = 1f, easing = com.example.data.KeyframeEasing.LINEAR),
+                    ),
+                    transitionAfter = TransitionType.GLITCH,
+                    effect = VideoEffectType.RGB_SPLIT,
+                )
+            ),
+            textLayers = listOf(
+                com.example.data.VideoTextLayer(text = "ChromaCut Pro", isUnderline = true, letterSpacing = 0.1f)
+            ),
+            subtitles = listOf(
+                com.example.data.SubtitleItem(text = "Line One", startMs = 500L, endMs = 2500L),
+                com.example.data.SubtitleItem(text = "Line Two", startMs = 3000L, endMs = 5200L),
+            ),
+        )
+
+        val decoded = ProjectJsonCodec.decodeVideoState(ProjectJsonCodec.encodeVideoState(original))
+        assertEquals(com.example.data.VideoCanvasStyle.BLUR_BG, decoded.canvasStyle)
+        assertTrue(decoded.quickEditMode)
+        assertEquals(listOf("TEAL_ORANGE", "NOIR"), decoded.favoriteFilters)
+        val c = decoded.clips.single()
+        assertEquals(com.example.data.SpeedCurvePreset.HERO, c.speedCurvePreset)
+        assertEquals(com.example.data.VideoMaskType.CIRCLE, c.mask.type)
+        assertTrue(c.mask.inverted)
+        assertTrue(c.chromaKey.enabled)
+        assertEquals(45f, c.chromaKey.intensity, 0.01f)
+        assertEquals(22f, c.clarity, 0.01f)
+        assertEquals(30f, c.vignette, 0.01f)
+        assertEquals(2, c.keyframes.size)
+        assertEquals("ChromaCut Pro", decoded.textLayers.single().text)
+        assertTrue(decoded.textLayers.single().isUnderline)
+
+        // Verify Keyframe interpolation midpoint
+        val mid = com.example.engine.VideoFrameRenderer.evaluateKeyframes(c, 0.5f)
+        assertEquals(1.5f, mid.scale, 0.01f)
+        assertEquals(0.5f, mid.opacity, 0.01f)
+
+        // Verify SRT Export -> Parse round-trip
+        val exportedSrt = ProjectJsonCodec.exportSrt(original.subtitles)
+        val reParsed = ProjectJsonCodec.parseSrt(exportedSrt)
+        assertEquals(2, reParsed.size)
+        assertEquals("Line One", reParsed[0].text)
+        assertEquals(500L, reParsed[0].startMs)
+        assertEquals(5200L, reParsed[1].endMs)
+
+        // Verify honest export file size estimator
+        val est = com.example.engine.VideoExporter.estimateExportBytes(durationMs = 10_000L, bitrateMbps = 8)
+        assertTrue(est > 9_000_000L && est < 12_000_000L)
+    }
 }

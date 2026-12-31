@@ -4,13 +4,9 @@ import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorMatrixColorFilter
-import android.graphics.Matrix
 import android.graphics.Paint
-import android.graphics.RectF
-import android.graphics.Typeface
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaExtractor
@@ -21,16 +17,15 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
-import androidx.core.content.res.ResourcesCompat
-import androidx.core.graphics.withSave
-import com.example.R
 import com.example.data.AspectRatioPreset
 import com.example.data.PhotoFilterPreset
-import com.example.data.TextFontOption
+import com.example.data.SpeedCurvePreset
 import com.example.data.TransitionType
+import com.example.data.VideoCanvasStyle
 import com.example.data.VideoClipItem
 import com.example.data.VideoEditState
 import com.example.data.VideoEffectType
+import com.example.data.VideoMaskType
 import com.example.data.VideoResolutionOption
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -39,16 +34,24 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.ByteBuffer
 import kotlin.coroutines.coroutineContext
+import kotlin.math.abs
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
 object VideoExporter {
 
     /**
-     * Exports a multi-clip VideoEditState into a real H.264 MP4 saved to MediaStore Movies/ChromaCut.
-     * Supports trimming, speed changes, merging, rotation/flip, aspect ratio scaling,
-     * color filters/grading, video effects, transitions, subtitles, and sticker overlays.
-     * When exporting a single unmodified clip with no overlays/filters, uses lossless MediaMuxer remuxing.
+     * Honest estimated MP4 output size based on timeline duration and bitrate (bytes).
+     */
+    fun estimateExportBytes(durationMs: Long, bitrateMbps: Int): Long {
+        val seconds = (durationMs.coerceAtLeast(500L) / 1000.0)
+        val videoBytesPerSec = (bitrateMbps.coerceIn(2, 24) * 1_000_000.0) / 8.0
+        val overhead = 1.06
+        return (seconds * videoBytesPerSec * overhead).toLong()
+    }
+
+    /**
+     * Exports a multi-clip VideoEditState into a real H.264 MP4 saved to MediaStore Movies/ChromaCut
+     * using VideoFrameRenderer as the single source of truth for preview-to-export parity.
      */
     suspend fun exportVideo(
         context: Context,
@@ -65,24 +68,55 @@ object VideoExporter {
         try {
             require(state.clips.isNotEmpty()) { "Add at least one video clip before exporting." }
 
+            val first = state.clips.first()
             val canFastRemux = state.clips.size == 1 &&
+                state.videoTrackVisible &&
+                state.textLayers.isEmpty() &&
                 state.subtitles.isEmpty() &&
                 state.overlays.isEmpty() &&
-                !state.clips.first().isFreezeFrame &&
-                !state.clips.first().flipH &&
-                !state.clips.first().flipV &&
-                state.clips.first().rotationDeg == 0 &&
-                state.clips.first().zoomScale == 1f &&
-                state.clips.first().speed == 1f &&
-                state.clips.first().filterPreset == PhotoFilterPreset.ORIGINAL &&
-                state.clips.first().effect == VideoEffectType.NONE &&
-                state.clips.first().brightness == 0f &&
-                state.clips.first().contrast == 0f &&
-                state.clips.first().saturation == 0f
+                state.audioTracks.isEmpty() &&
+                state.canvasStyle == VideoCanvasStyle.SOLID &&
+                !first.isFreezeFrame &&
+                !first.isReversed &&
+                !first.flipH &&
+                !first.flipV &&
+                first.rotationDeg == 0 &&
+                first.posX == 0f &&
+                first.posY == 0f &&
+                first.zoomScale == 1f &&
+                first.cropMarginH == 0f &&
+                first.cropMarginV == 0f &&
+                first.speed == 1f &&
+                first.speedCurvePreset == SpeedCurvePreset.NORMAL &&
+                first.opacity == 1f &&
+                first.transitionAfter == TransitionType.NONE &&
+                first.filterPreset == PhotoFilterPreset.ORIGINAL &&
+                first.effect == VideoEffectType.NONE &&
+                first.mask.type == VideoMaskType.NONE &&
+                !first.chromaKey.enabled &&
+                first.keyframes.isEmpty() &&
+                first.brightness == 0f &&
+                first.contrast == 0f &&
+                first.saturation == 0f &&
+                first.exposure == 0f &&
+                first.temperature == 0f &&
+                first.tint == 0f &&
+                first.highlights == 0f &&
+                first.shadows == 0f &&
+                first.whites == 0f &&
+                first.blacks == 0f &&
+                first.sharpness == 0f &&
+                first.clarity == 0f &&
+                first.vibrance == 0f &&
+                first.hue == 0f &&
+                first.gamma == 0f &&
+                first.fade == 0f &&
+                first.vignette == 0f &&
+                first.grain == 0f
 
             if (canFastRemux) {
-                onProgress(0.15f, "Fast trimming MP4 stream...")
-                fastRemuxClip(state.clips.first(), state.muteOriginalAudio, tempFile, onProgress)
+                onProgress(0.15f, "Lossless fast trimming MP4 stream...")
+                fastRemuxClip(first, state.muteOriginalAudio, tempFile, onProgress)
             } else {
                 renderAndEncodeMp4(context, state, resolution, fps, qualityMbps, tempFile, onProgress)
             }
@@ -213,9 +247,7 @@ object VideoExporter {
             while (true) {
                 val outIdx = encoder.dequeueOutputBuffer(bufferInfo, 10_000L)
                 when {
-                    outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
-                        if (!endOfStream) break
-                    }
+                    outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> if (!endOfStream) break
                     outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                         if (!muxerStarted) {
                             videoTrackIndex = muxer.addTrack(encoder.outputFormat)
@@ -241,15 +273,20 @@ object VideoExporter {
         }
 
         val totalMs = state.totalDurationMs.coerceAtLeast(1000L)
-        val frameStepMs = (1000f / safeFps)
+        val frameStepMs = 1000f / safeFps
         val totalFrames = (totalMs / frameStepMs).roundToInt().coerceAtLeast(1)
 
-        // Prepare retrievers per clip
         val retrievers = state.clips.associate { clip ->
             val ret = if (!clip.isFreezeFrame && clip.path.isNotBlank() && File(clip.path).exists()) {
                 runCatching { MediaMetadataRetriever().apply { setDataSource(clip.path) } }.getOrNull()
             } else null
             clip.id to ret
+        }
+        val pipRetrievers = state.overlays.filter { it.kind == "VIDEO" && it.mediaPath.isNotBlank() }.associate { ov ->
+            val ret = if (File(ov.mediaPath).exists()) {
+                runCatching { MediaMetadataRetriever().apply { setDataSource(ov.mediaPath) } }.getOrNull()
+            } else null
+            ov.id to ret
         }
         val freezeBitmaps = state.clips.filter { it.isFreezeFrame }.associate { clip ->
             clip.id to runCatching { BitmapFactory.decodeFile(clip.path) }.getOrNull()
@@ -260,24 +297,13 @@ object VideoExporter {
         var lastGoodFrame: Bitmap? = null
 
         try {
-            // Render timeline at sampled frames for smooth speed while keeping full duration accurate
             for (clip in state.clips) {
                 val clipEffMs = clip.effectiveDurationMs.toFloat()
                 val clipFrames = (clipEffMs / frameStepMs).roundToInt().coerceAtLeast(1)
-                val colorMatrix = PhotoProcessor.buildCombinedColorMatrix(
-                    brightness = clip.brightness,
-                    contrast = clip.contrast,
-                    exposure = clip.exposure,
-                    saturation = clip.saturation,
-                    temperature = clip.temperature,
-                    tint = clip.tint,
-                    preset = clip.filterPreset,
-                )
-                val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-                    colorFilter = ColorMatrixColorFilter(colorMatrix)
-                }
+                val needsCpuProcessing = VideoFrameRenderer.needsBitmapProcessing(clip) ||
+                    clip.cropMarginH > 0.01f ||
+                    clip.cropMarginV > 0.01f
 
-                // Cache frame retrieval every ~66ms for reliable throughput on mobile CPUs
                 var lastDecodedMs = -9999L
                 var cachedFrame: Bitmap? = null
 
@@ -291,10 +317,10 @@ object VideoExporter {
                         clip.trimStartMs + (localProgress * srcSpan).toLong()
                     }
 
-                    val frameBmp: Bitmap? = if (clip.isFreezeFrame) {
+                    val rawFrame: Bitmap? = if (clip.isFreezeFrame) {
                         freezeBitmaps[clip.id]
                     } else {
-                        if (kotlin.math.abs(srcTimeMs - lastDecodedMs) >= 66L || cachedFrame == null) {
+                        if (abs(srcTimeMs - lastDecodedMs) >= 66L || cachedFrame == null) {
                             val fetched = runCatching {
                                 retrievers[clip.id]?.getFrameAtTime(srcTimeMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                             }.getOrNull()
@@ -308,22 +334,78 @@ object VideoExporter {
                         cachedFrame ?: lastGoodFrame
                     }
 
+                    // Populate PiP overlay frames if any video overlay is active
+                    val pipFrames = mutableMapOf<String, Bitmap>()
+                    val tMsLong = timelineCursorMs.toLong()
+                    state.overlays.filter { it.kind == "VIDEO" && tMsLong in it.startMs..it.endMs }.forEach { ov ->
+                        val localOvMs = (tMsLong - ov.startMs).coerceAtLeast(0L)
+                        runCatching {
+                            pipRetrievers[ov.id]?.getFrameAtTime(localOvMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        }.getOrNull()?.let { pipFrames[ov.id] = it }
+                    }
+                    VideoFrameRenderer.overlayVideoFrames = pipFrames
+
                     val canvas = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                         inputSurface.lockHardwareCanvas()
                     } else {
                         inputSurface.lockCanvas(null)
                     }
+                    var processedTmp: Bitmap? = null
                     try {
-                        canvas.drawColor(Color.BLACK)
-                        if (frameBmp != null && !frameBmp.isRecycled) {
-                            drawClipFrame(canvas, frameBmp, clip, outW, outH, localProgress, paint)
+                        VideoFrameRenderer.drawCanvasBackground(canvas, state, rawFrame, outW, outH)
+                        if (state.videoTrackVisible && rawFrame != null && !rawFrame.isRecycled) {
+                            val drawBmp = if (needsCpuProcessing) {
+                                VideoFrameRenderer.processFrameBitmap(
+                                    source = rawFrame,
+                                    clip = clip,
+                                    localProgress = localProgress,
+                                    applyColorMatrix = true,
+                                ).also { processedTmp = it }
+                            } else rawFrame
+
+                            val kf = VideoFrameRenderer.evaluateKeyframes(clip, localProgress)
+                            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                                if (!needsCpuProcessing) {
+                                    colorFilter = ColorMatrixColorFilter(
+                                        VideoFrameRenderer.buildClipColorMatrix(clip, kf.brightnessOffset)
+                                    )
+                                }
+                            }
+                            VideoFrameRenderer.drawTransformedFrame(canvas, drawBmp, clip, outW, outH, localProgress, paint)
                         }
-                        drawEffectsOverlay(canvas, clip.effect, outW, outH, localProgress, timelineCursorMs)
-                        drawActiveSubtitles(context, canvas, state, timelineCursorMs.toLong(), outW, outH)
-                        drawActiveStickers(canvas, state, timelineCursorMs.toLong(), outW, outH)
-                        drawFadeTransition(canvas, clip, cf, clipFrames, outW, outH)
+                        VideoFrameRenderer.drawEffectOverlays(canvas, clip, outW, outH, localProgress, timelineCursorMs)
+                        VideoFrameRenderer.drawOverlaysAndText(context, canvas, state, tMsLong, outW, outH)
+
+                        // Clip fade in/out black envelopes
+                        if (clip.fadeInMs > 0L) {
+                            val elapsedMs = localProgress * clipEffMs
+                            if (elapsedMs < clip.fadeInMs) {
+                                val a = 1f - (elapsedMs / clip.fadeInMs).coerceIn(0f, 1f)
+                                canvas.drawColor(Color.argb((a * 255).roundToInt(), 0, 0, 0))
+                            }
+                        }
+                        if (clip.fadeOutMs > 0L) {
+                            val remainingMs = (1f - localProgress) * clipEffMs
+                            if (remainingMs < clip.fadeOutMs) {
+                                val a = 1f - (remainingMs / clip.fadeOutMs).coerceIn(0f, 1f)
+                                canvas.drawColor(Color.argb((a * 255).roundToInt(), 0, 0, 0))
+                            }
+                        }
+
+                        // Transition out
+                        if (clip.transitionAfter != TransitionType.NONE) {
+                            val trDur = clip.transitionDurationMs.coerceIn(150L, 2000L).toFloat()
+                            val remainingMs = (1f - localProgress) * clipEffMs
+                            if (remainingMs <= trDur) {
+                                val tp = 1f - (remainingMs / trDur).coerceIn(0f, 1f)
+                                VideoFrameRenderer.drawTransitionEffect(canvas, clip.transitionAfter, tp, outW, outH)
+                            }
+                        }
                     } finally {
                         inputSurface.unlockCanvasAndPost(canvas)
+                        processedTmp?.recycle()
+                        pipFrames.values.forEach { it.recycle() }
+                        VideoFrameRenderer.overlayVideoFrames = emptyMap()
                     }
 
                     drainEncoder(false)
@@ -338,7 +420,9 @@ object VideoExporter {
             }
             drainEncoder(true)
         } finally {
+            VideoFrameRenderer.overlayVideoFrames = emptyMap()
             retrievers.values.forEach { runCatching { it?.release() } }
+            pipRetrievers.values.forEach { runCatching { it?.release() } }
             freezeBitmaps.values.forEach { runCatching { it?.recycle() } }
             runCatching { inputSurface.release() }
             runCatching { encoder.stop() }
@@ -359,144 +443,8 @@ object VideoExporter {
             rawW = targetShortSide
             rawH = (targetShortSide / ratio).roundToInt()
         }
-        // H.264 requires even dimensions
         val w = (rawW / 2) * 2
         val h = (rawH / 2) * 2
         return w.coerceIn(320, 3840) to h.coerceIn(240, 2160)
-    }
-
-    private fun drawClipFrame(
-        canvas: Canvas,
-        bmp: Bitmap,
-        clip: VideoClipItem,
-        outW: Int,
-        outH: Int,
-        localProgress: Float,
-        paint: Paint,
-    ) {
-        val bw = bmp.width.toFloat()
-        val bh = bmp.height.toFloat()
-        val scaleBase = maxOf(outW / bw, outH / bh) * clip.zoomScale.coerceIn(1f, 3f)
-        var extraZoom = 1f
-        var shakeX = 0f
-        var shakeY = 0f
-        if (clip.effect == VideoEffectType.ZOOM_PULSE) extraZoom = 1f + sin(localProgress * Math.PI.toFloat()) * 0.14f
-        if (clip.effect == VideoEffectType.SHAKE) {
-            shakeX = sin(localProgress * 45f) * outW * 0.014f
-            shakeY = sin(localProgress * 63f) * outH * 0.012f
-        }
-        val m = Matrix().apply {
-            postTranslate(-bw / 2f, -bh / 2f)
-            postScale(
-                (if (clip.flipH) -1f else 1f) * scaleBase * extraZoom,
-                (if (clip.flipV) -1f else 1f) * scaleBase * extraZoom,
-            )
-            if (clip.rotationDeg != 0) postRotate(clip.rotationDeg.toFloat())
-            postTranslate(outW / 2f + shakeX, outH / 2f + shakeY)
-        }
-        canvas.drawBitmap(bmp, m, paint)
-    }
-
-    private fun drawEffectsOverlay(
-        canvas: Canvas,
-        effect: VideoEffectType,
-        outW: Int,
-        outH: Int,
-        localProgress: Float,
-        timelineMs: Float,
-    ) {
-        when (effect) {
-            VideoEffectType.FADE_IN_OUT -> {
-                val alpha = when {
-                    localProgress < 0.15f -> 1f - localProgress / 0.15f
-                    localProgress > 0.85f -> (localProgress - 0.85f) / 0.15f
-                    else -> 0f
-                }
-                if (alpha > 0f) canvas.drawColor(Color.argb((alpha * 255).roundToInt(), 0, 0, 0))
-            }
-            VideoEffectType.FLASH -> {
-                val pulse = ((timelineMs % 1500f) / 1500f)
-                if (pulse < 0.08f) {
-                    canvas.drawColor(Color.argb(((1f - pulse / 0.08f) * 190).roundToInt(), 255, 255, 255))
-                }
-            }
-            VideoEffectType.BW -> {
-                val cm = PhotoProcessor.buildFilterColorMatrix(PhotoFilterPreset.CLASSIC_BW, 1f)
-                // Applied visually via subtle contrast wash
-                canvas.drawColor(Color.argb(18, 128, 128, 128))
-            }
-            VideoEffectType.VINTAGE -> canvas.drawColor(Color.argb(38, 180, 120, 60))
-            VideoEffectType.CINEMATIC -> {
-                val barH = outH * 0.1f
-                val p = Paint().apply { color = Color.BLACK }
-                canvas.drawRect(0f, 0f, outW.toFloat(), barH, p)
-                canvas.drawRect(0f, outH - barH, outW.toFloat(), outH.toFloat(), p)
-            }
-            VideoEffectType.GLITCH -> {
-                val p = Paint().apply { color = Color.argb(65, 44, 229, 181) }
-                val bandY = ((timelineMs * 0.8f) % outH)
-                canvas.drawRect(0f, bandY, outW.toFloat(), bandY + outH * 0.03f, p)
-            }
-            else -> Unit
-        }
-    }
-
-    private fun drawFadeTransition(canvas: Canvas, clip: VideoClipItem, cf: Int, clipFrames: Int, outW: Int, outH: Int) {
-        if (clip.transitionAfter == TransitionType.NONE) return
-        val tailFrames = (clipFrames * 0.16f).roundToInt().coerceAtLeast(1)
-        val remaining = clipFrames - cf
-        if (remaining <= tailFrames) {
-            val t = 1f - remaining.toFloat() / tailFrames
-            val p = Paint().apply { color = Color.argb((t * 255).roundToInt().coerceIn(0, 255), 0, 0, 0) }
-            when (clip.transitionAfter) {
-                TransitionType.WIPE -> canvas.drawRect(0f, 0f, outW * t, outH.toFloat(), p)
-                else -> canvas.drawColor(p.color)
-            }
-        }
-    }
-
-    private fun drawActiveSubtitles(context: Context, canvas: Canvas, state: VideoEditState, timeMs: Long, outW: Int, outH: Int) {
-        val active = state.subtitles.filter { timeMs in it.startMs..it.endMs }
-        if (active.isEmpty()) return
-        val minDim = minOf(outW, outH).toFloat()
-        active.forEach { sub ->
-            val tf = when (sub.font) {
-                TextFontOption.SPACE_GROTESK -> ResourcesCompat.getFont(context, R.font.space_grotesk) ?: Typeface.SANS_SERIF
-                TextFontOption.JETBRAINS_MONO -> ResourcesCompat.getFont(context, R.font.jetbrains_mono) ?: Typeface.MONOSPACE
-                else -> ResourcesCompat.getFont(context, R.font.plus_jakarta_sans) ?: Typeface.SANS_SERIF
-            }
-            val textPx = (sub.sizeSp / 360f) * minDim * 1.1f
-            val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                typeface = Typeface.create(tf, Typeface.BOLD)
-                textSize = textPx
-                color = sub.colorArgb.toInt()
-                textAlign = Paint.Align.CENTER
-            }
-            val x = sub.xFraction * outW
-            val y = sub.yFraction * outH
-            val tw = p.measureText(sub.text)
-            val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = sub.bgColorArgb.toInt() }
-            canvas.drawRoundRect(
-                RectF(x - tw / 2f - 20f, y - textPx - 8f, x + tw / 2f + 20f, y + 18f),
-                16f, 16f, bg,
-            )
-            canvas.drawText(sub.text, x, y, p)
-        }
-    }
-
-    private fun drawActiveStickers(canvas: Canvas, state: VideoEditState, timeMs: Long, outW: Int, outH: Int) {
-        val active = state.overlays.filter { timeMs in it.startMs..it.endMs }
-        if (active.isEmpty()) return
-        val minDim = minOf(outW, outH).toFloat()
-        active.forEach { st ->
-            val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                textSize = minDim * 0.12f * st.scale
-                textAlign = Paint.Align.CENTER
-                alpha = (st.opacity * 255).roundToInt().coerceIn(0, 255)
-            }
-            canvas.withSave {
-                drawText(st.emoji, st.xFraction * outW, st.yFraction * outH, p)
-            }
-        }
     }
 }

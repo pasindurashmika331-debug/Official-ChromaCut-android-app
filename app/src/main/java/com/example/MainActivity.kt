@@ -118,6 +118,7 @@ fun ChromaCutApp(vm: StudioViewModel) {
     val clipThumbs by vm.clipThumbnails.collectAsStateWithLifecycle()
     val videoCanUndo by vm.videoCanUndo.collectAsStateWithLifecycle()
     val videoCanRedo by vm.videoCanRedo.collectAsStateWithLifecycle()
+    val copiedVideoClip by vm.copiedVideoClip.collectAsStateWithLifecycle()
 
     val audioTitle by vm.activeAudioTitle.collectAsStateWithLifecycle()
     val audioState by vm.audioState.collectAsStateWithLifecycle()
@@ -161,6 +162,21 @@ fun ChromaCutApp(vm: StudioViewModel) {
     }
     val srtPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { vm.importSrtUri(it) }
+    }
+    val srtExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-subrip")) { uri ->
+        uri?.let { vm.exportSrtToUri(it) }
+    }
+    val pendingReplaceClipId = remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
+    val replaceClipPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        val cid = pendingReplaceClipId.value
+        if (uri != null && cid != null) vm.replaceVideoClipUri(cid, uri)
+        pendingReplaceClipId.value = null
+    }
+    val imageOverlayPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        uri?.let { vm.importVideoImageOverlayUri(it) }
+    }
+    val videoOverlayPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        uri?.let { vm.importVideoPipOverlayUri(it) }
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -282,6 +298,7 @@ fun ChromaCutApp(vm: StudioViewModel) {
                             clipThumbnails = clipThumbs,
                             canUndo = videoCanUndo,
                             canRedo = videoCanRedo,
+                            canPasteClip = copiedVideoClip != null,
                             onUpdateState = { rec, fn -> vm.updateVideoState(rec, fn) },
                             onUndo = { vm.undoVideo() },
                             onRedo = { vm.redoVideo() },
@@ -289,11 +306,27 @@ fun ChromaCutApp(vm: StudioViewModel) {
                             onImportVideo = {
                                 videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
                             },
+                            onReplaceClip = { clipId ->
+                                pendingReplaceClipId.value = clipId
+                                replaceClipPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                            },
+                            onCopyClip = { vm.copyVideoClip(it) },
+                            onPasteClip = { vm.pasteVideoClip() },
+                            onImportImageOverlay = {
+                                imageOverlayPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            },
+                            onImportVideoOverlay = {
+                                videoOverlayPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                            },
                             onImportAudioBed = { videoAudioBedPicker.launch(arrayOf("audio/*")) },
+                            onAddVoiceOver = { file -> vm.addVideoVoiceOver(file) },
                             onImportSrt = { srtPicker.launch(arrayOf("*/*")) },
+                            onExportSrt = { srtExportLauncher.launch("${videoTitle.ifBlank { "captions" }}.srt") },
                             onCaptureFreezeFrame = { clip, timeMs -> vm.captureFreezeFrame(clip, timeMs) },
+                            onSaveFrameSnapshot = { clip, timeMs -> vm.saveVideoFrameSnapshot(clip, timeMs) },
                             onExtractAudioToStudio = { clip -> vm.extractAudioFromClipToAudioStudio(clip) },
                             onExport = { vm.openExportSheet(ProjectType.VIDEO) },
+                            onMessage = { vm.postMessage(it) },
                             contentPadding = contentPad,
                         )
                         StudioDestination.AUDIO -> AudioEditorScreen(
@@ -349,6 +382,7 @@ fun ChromaCutApp(vm: StudioViewModel) {
             preferences = prefs,
             capabilities = vm.videoCapabilities,
             exportState = exportState,
+            videoDurationMs = videoState.totalDurationMs,
             onExportPhoto = { fmt, q, dim, alpha -> vm.startPhotoExport(fmt, q, dim, alpha) },
             onExportVideo = { res, fps, br -> vm.startVideoExport(res, fps, br) },
             onExportAudio = { vm.startAudioExport() },

@@ -111,6 +111,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     val videoCanRedo: StateFlow<Boolean> = _videoCanRedo.asStateFlow()
     private val _clipThumbnails = MutableStateFlow<Map<String, List<Bitmap>>>(emptyMap())
     val clipThumbnails: StateFlow<Map<String, List<Bitmap>>> = _clipThumbnails.asStateFlow()
+    private val _copiedVideoClip = MutableStateFlow<VideoClipItem?>(null)
+    val copiedVideoClip: StateFlow<VideoClipItem?> = _copiedVideoClip.asStateFlow()
     private var videoAutoSaveJob: Job? = null
 
     // --- Audio Editor State + Undo/Redo ---
@@ -429,11 +431,132 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun copyVideoClip(clip: VideoClipItem) {
+        _copiedVideoClip.value = clip
+        postMessage("Copied ${clip.title}")
+    }
+
+    fun pasteVideoClip() {
+        val clip = _copiedVideoClip.value ?: return
+        val pasted = clip.copy(id = UUID.randomUUID().toString())
+        updateVideoState { it.copy(clips = it.clips + pasted) }
+        loadThumbnailsForClip(pasted)
+        postMessage("Pasted ${pasted.title}")
+    }
+
+    fun replaceVideoClipUri(clipId: String, uri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                val (file, name) = repository.copyUriToInternal(uri, repository.mediaDir, "mp4")
+                val meta = VideoEngine.extractMetadata(file.absolutePath)
+                var updatedClip: VideoClipItem? = null
+                updateVideoState { st ->
+                    st.copy(clips = st.clips.map { c ->
+                        if (c.id == clipId) {
+                            c.copy(
+                                path = file.absolutePath,
+                                title = name.ifBlank { "Clip" },
+                                sourceDurationMs = meta.durationMs.coerceAtLeast(500L),
+                                trimStartMs = 0L,
+                                trimEndMs = meta.durationMs.coerceAtLeast(500L),
+                                isFreezeFrame = false,
+                                width = meta.width,
+                                height = meta.height,
+                            ).also { updatedClip = it }
+                        } else c
+                    })
+                }
+                updatedClip?.let { loadThumbnailsForClip(it) }
+                postMessage("Replaced clip with ${name.ifBlank { "video" }}")
+            }.onFailure { postMessage("Failed to replace clip: ${it.message}") }
+        }
+    }
+
+    fun importVideoImageOverlayUri(uri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                val (file, _) = repository.copyUriToInternal(uri, repository.mediaDir, "png")
+                updateVideoState { st ->
+                    st.copy(
+                        overlays = st.overlays + com.example.data.VideoOverlaySticker(
+                            kind = "IMAGE",
+                            mediaPath = file.absolutePath,
+                            startMs = 0L,
+                            endMs = st.totalDurationMs.coerceAtLeast(4000L),
+                            xFraction = 0.5f,
+                            yFraction = 0.35f,
+                            scale = 1.2f,
+                        )
+                    )
+                }
+                postMessage("Image overlay added")
+            }.onFailure { postMessage("Failed to import overlay image") }
+        }
+    }
+
+    fun importVideoPipOverlayUri(uri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                val (file, name) = repository.copyUriToInternal(uri, repository.mediaDir, "mp4")
+                val meta = VideoEngine.extractMetadata(file.absolutePath)
+                updateVideoState { st ->
+                    st.copy(
+                        overlays = st.overlays + com.example.data.VideoOverlaySticker(
+                            kind = "VIDEO",
+                            mediaPath = file.absolutePath,
+                            startMs = 0L,
+                            endMs = meta.durationMs.coerceAtLeast(1000L).coerceAtMost(st.totalDurationMs.coerceAtLeast(4000L)),
+                            xFraction = 0.72f,
+                            yFraction = 0.28f,
+                            scale = 1f,
+                        )
+                    )
+                }
+                postMessage("PiP video overlay added: ${name.ifBlank { "Clip" }}")
+            }.onFailure { postMessage("Failed to import PiP video") }
+        }
+    }
+
+    fun saveVideoFrameSnapshot(clip: VideoClipItem, timeMs: Long) {
+        viewModelScope.launch {
+            val bmp = VideoEngine.extractFrameAt(clip.path, timeMs, 1920)
+            if (bmp == null) {
+                postMessage("Unable to capture video frame")
+                return@launch
+            }
+            val res = PhotoProcessor.exportToGallery(context, bmp, "${clip.title}_frame", PhotoExportFormat.PNG, 100)
+            bmp.recycle()
+            res.onSuccess { postMessage("Snapshot saved to Pictures/ChromaCut") }
+                .onFailure { postMessage("Failed saving snapshot: ${it.message}") }
+        }
+    }
+
+    fun addVideoVoiceOver(file: File) {
+        viewModelScope.launch {
+            val dur = AudioEngine.getDurationMs(file.absolutePath).coerceAtLeast(500L)
+            val wf = AudioEngine.generateWaveform(file.absolutePath, barCount = 56)
+            updateVideoState {
+                it.copy(
+                    audioTracks = it.audioTracks + VideoAudioBed(
+                        title = "Voice-Over",
+                        path = file.absolutePath,
+                        trimStartMs = 0L,
+                        trimEndMs = dur,
+                        isVoiceOver = true,
+                        waveform = wf,
+                    )
+                )
+            }
+            postMessage("Voice-over added to video timeline")
+        }
+    }
+
     fun importVideoAudioUri(uri: Uri) {
         viewModelScope.launch {
             runCatching {
                 val (file, name) = repository.copyUriToInternal(uri, repository.audioDir, "mp3")
                 val dur = AudioEngine.getDurationMs(file.absolutePath)
+                val wf = AudioEngine.generateWaveform(file.absolutePath, barCount = 56)
                 updateVideoState {
                     it.copy(
                         audioTracks = it.audioTracks + VideoAudioBed(
@@ -441,6 +564,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                             path = file.absolutePath,
                             trimStartMs = 0L,
                             trimEndMs = dur.coerceAtLeast(1000L),
+                            waveform = wf,
                         )
                     )
                 }
@@ -467,6 +591,22 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }.onFailure {
                 postMessage("Failed reading SRT: ${it.message}")
+            }
+        }
+    }
+
+    fun exportSrtToUri(uri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                val srt = ProjectJsonCodec.exportSrt(_videoState.value.subtitles)
+                require(srt.isNotBlank()) { "No captions to export" }
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(srt) }
+                        ?: error("Unable to open output file")
+                }
+                postMessage("Exported ${_videoState.value.subtitles.size} captions to SRT")
+            }.onFailure {
+                postMessage("SRT export failed: ${it.message}")
             }
         }
     }

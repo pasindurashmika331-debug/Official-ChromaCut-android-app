@@ -246,33 +246,141 @@ data class PhotoEditState(
 )
 
 // ---------------------------------------------------------------------------
-// VIDEO EDITOR STATE MODELS
+// VIDEO EDITOR STATE MODELS (PROFESSIONAL UPGRADE)
 // ---------------------------------------------------------------------------
 
 enum class TransitionType(val label: String) {
     NONE("None"),
     FADE("Fade"),
     DISSOLVE("Dissolve"),
-    SLIDE("Slide"),
-    ZOOM("Zoom"),
-    WIPE("Wipe"),
+    CROSSFADE("Crossfade"),
+    SLIDE("Slide Left"),
+    SLIDE_RIGHT("Slide Right"),
+    SLIDE_UP("Slide Up"),
+    SLIDE_DOWN("Slide Down"),
+    ZOOM("Zoom In"),
+    ZOOM_OUT("Zoom Out"),
+    ROTATE("Rotate"),
     SPIN("Spin"),
+    WIPE("Wipe"),
     BLUR("Blur"),
+    FLASH("Flash"),
+    GLITCH("Glitch"),
+    PUSH("Push"),
+    PULL("Pull"),
 }
 
-enum class VideoEffectType(val label: String) {
-    NONE("None"),
-    CINEMATIC("Cinematic"),
-    ZOOM_PULSE("Zoom Pulse"),
-    BLUR("Soft Blur"),
-    GLITCH("Glitch"),
-    SHAKE("Camera Shake"),
-    FADE_IN_OUT("Fade In/Out"),
-    FLASH("Flash"),
-    VINTAGE("Vintage"),
-    BW("B&W"),
-    FILM("Film Grain"),
+enum class VideoEffectType(val label: String, val category: String) {
+    NONE("None", "Basic"),
+    BLUR("Soft Blur", "Blur"),
+    GAUSSIAN_BLUR("Gaussian Blur", "Blur"),
+    MOTION_BLUR("Motion Blur", "Blur"),
+    GLOW("Glow", "Light"),
+    GLITCH("Glitch", "Distort"),
+    RGB_SPLIT("RGB Split", "Distort"),
+    CHROMATIC_ABERRATION("Chromatic", "Distort"),
+    VHS("VHS Retro", "Retro"),
+    FILM("Film Grain", "Retro"),
+    NOISE("Noise", "Retro"),
+    PIXELATE("Pixelate", "Stylize"),
+    MOSAIC("Mosaic", "Stylize"),
+    SHAKE("Shake", "Motion"),
+    ZOOM_PULSE("Zoom Pulse", "Motion"),
+    FLASH("Flash", "Light"),
+    FADE_IN_OUT("Fade In/Out", "Light"),
+    LIGHT_LEAK("Light Leak", "Light"),
+    VIGNETTE("Vignette", "Light"),
+    RETRO_FILM("Retro Film", "Retro"),
+    COLOR_DISTORTION("Color Shift", "Distort"),
+    MIRROR("Mirror", "Stylize"),
+    KALEIDOSCOPE("Kaleidoscope", "Stylize"),
+    EDGE_DETECT("Edge Glow", "Stylize"),
+    CINEMATIC("Letterbox", "Basic"),
+    VINTAGE("Vintage", "Retro"),
+    BW("B&W", "Basic"),
 }
+
+enum class VideoFitMode(val label: String) {
+    FIT("Fit"),
+    FILL("Fill"),
+    ORIGINAL("Original"),
+}
+
+enum class VideoBlendMode(val label: String) {
+    NORMAL("Normal"),
+    SCREEN("Screen"),
+    MULTIPLY("Multiply"),
+    OVERLAY("Overlay"),
+    LIGHTEN("Lighten"),
+    DARKEN("Darken"),
+    ADD("Add"),
+}
+
+enum class VideoCanvasStyle(val label: String) {
+    SOLID("Solid"),
+    GRADIENT("Gradient"),
+    BLUR_BG("Blur Video"),
+}
+
+enum class SpeedCurvePreset(val label: String, val points: List<Float>) {
+    NORMAL("Normal", listOf(1f, 1f, 1f, 1f, 1f)),
+    MONTAGE("Montage", listOf(0.8f, 2.2f, 0.6f, 2.0f, 1.0f)),
+    HERO("Hero", listOf(1.2f, 2.4f, 0.4f, 2.0f, 1.0f)),
+    BULLET("Bullet", listOf(2.5f, 1.8f, 0.35f, 1.6f, 2.2f)),
+    JUMP_CUT("Jump Cut", listOf(0.5f, 3.0f, 0.5f, 3.0f, 0.5f)),
+    FLASH_IN("Flash In", listOf(3.0f, 2.2f, 1.4f, 1.0f, 1.0f)),
+    FLASH_OUT("Flash Out", listOf(1.0f, 1.0f, 1.4f, 2.2f, 3.0f)),
+    CUSTOM("Custom", listOf(1f, 1.5f, 0.7f, 1.5f, 1f)),
+}
+
+enum class KeyframeEasing(val label: String) {
+    LINEAR("Linear"),
+    EASE_IN("Ease In"),
+    EASE_OUT("Ease Out"),
+    EASE_IN_OUT("Ease In/Out"),
+    SMOOTH("Smooth"),
+}
+
+data class VideoKeyframe(
+    val id: String = UUID.randomUUID().toString(),
+    val timeFraction: Float = 0f, // 0..1 within clip
+    val posX: Float = 0f,         // -0.5..0.5 fraction
+    val posY: Float = 0f,         // -0.5..0.5 fraction
+    val scale: Float = 1f,        // 0.3..3.0
+    val rotation: Float = 0f,     // -360..360 deg
+    val opacity: Float = 1f,      // 0..1
+    val volume: Float = 1f,       // 0..2
+    val brightness: Float = 0f,   // -100..100
+    val easing: KeyframeEasing = KeyframeEasing.EASE_IN_OUT,
+)
+
+enum class VideoMaskType(val label: String) {
+    NONE("None"),
+    RECTANGLE("Rectangle"),
+    CIRCLE("Circle"),
+    LINEAR("Linear"),
+    MIRROR_SPLIT("Split"),
+}
+
+data class VideoMaskConfig(
+    val type: VideoMaskType = VideoMaskType.NONE,
+    val centerX: Float = 0.5f,
+    val centerY: Float = 0.5f,
+    val width: Float = 0.7f,
+    val height: Float = 0.7f,
+    val rotationDeg: Float = 0f,
+    val feather: Float = 0.08f, // 0..0.4
+    val opacity: Float = 1f,
+    val inverted: Boolean = false,
+)
+
+data class ChromaKeyConfig(
+    val enabled: Boolean = false,
+    val keyColorArgb: Long = 0xFF00C853, // classic green screen
+    val intensity: Float = 38f,          // 0..100 tolerance
+    val edgeFeather: Float = 18f,        // 0..100
+    val replacementColorArgb: Long = 0xFF0A0B0E,
+)
 
 enum class SubtitleAnimation(val label: String) {
     NONE("None"),
@@ -291,19 +399,33 @@ data class VideoClipItem(
     val trimStartMs: Long = 0L,
     val trimEndMs: Long = 5000L,
     val speed: Float = 1f, // 0.25..4.0
+    val speedCurvePreset: SpeedCurvePreset = SpeedCurvePreset.NORMAL,
+    val speedCurvePoints: List<Float> = listOf(1f, 1f, 1f, 1f, 1f),
     val volume: Float = 1f, // 0..2
     val isMuted: Boolean = false,
+    val fadeInMs: Long = 0L,
+    val fadeOutMs: Long = 0L,
     val isReversed: Boolean = false,
     val isFreezeFrame: Boolean = false,
     val rotationDeg: Int = 0,
     val flipH: Boolean = false,
     val flipV: Boolean = false,
+    val fitMode: VideoFitMode = VideoFitMode.FIT,
+    val posX: Float = 0f,
+    val posY: Float = 0f,
     val zoomScale: Float = 1f,
+    val cropMarginH: Float = 0f, // 0..0.35
+    val cropMarginV: Float = 0f, // 0..0.35
     val cropPreset: AspectRatioPreset = AspectRatioPreset.LANDSCAPE_16_9,
     val transitionAfter: TransitionType = TransitionType.NONE,
     val transitionDurationMs: Long = 600L,
     val effect: VideoEffectType = VideoEffectType.NONE,
+    val effectIntensity: Float = 75f,     // 0..100
+    val effectStartFraction: Float = 0f,  // 0..1
+    val effectEndFraction: Float = 1f,    // 0..1
     val filterPreset: PhotoFilterPreset = PhotoFilterPreset.ORIGINAL,
+    val filterIntensity: Float = 100f,    // 0..100
+    // Full 19 video color/tone adjustments
     val brightness: Float = 0f,
     val contrast: Float = 0f,
     val saturation: Float = 0f,
@@ -312,13 +434,57 @@ data class VideoClipItem(
     val tint: Float = 0f,
     val highlights: Float = 0f,
     val shadows: Float = 0f,
+    val whites: Float = 0f,
+    val blacks: Float = 0f,
+    val sharpness: Float = 0f,
+    val clarity: Float = 0f,
+    val vibrance: Float = 0f,
+    val hue: Float = 0f,
     val gamma: Float = 0f,
+    val fade: Float = 0f,
+    val vignette: Float = 0f,
+    val grain: Float = 0f,
+    val opacity: Float = 1f,
+    val blendMode: VideoBlendMode = VideoBlendMode.NORMAL,
+    val mask: VideoMaskConfig = VideoMaskConfig(),
+    val chromaKey: ChromaKeyConfig = ChromaKeyConfig(),
+    val keyframes: List<VideoKeyframe> = emptyList(),
     val width: Int = 1280,
     val height: Int = 720,
 ) {
     val effectiveDurationMs: Long
-        get() = ((trimEndMs - trimStartMs).coerceAtLeast(100L) / speed.coerceAtLeast(0.25f)).toLong()
+        get() {
+            val avgCurve = if (speedCurvePreset == SpeedCurvePreset.NORMAL) 1f
+            else speedCurvePoints.average().toFloat().coerceIn(0.25f, 4f)
+            val totalSpeed = (speed * avgCurve).coerceIn(0.2f, 4.5f)
+            return ((trimEndMs - trimStartMs).coerceAtLeast(100L) / totalSpeed).toLong()
+        }
 }
+
+data class VideoTextLayer(
+    val id: String = UUID.randomUUID().toString(),
+    val text: String = "Title",
+    val startMs: Long = 0L,
+    val endMs: Long = 3500L,
+    val font: TextFontOption = TextFontOption.SPACE_GROTESK,
+    val sizeSp: Float = 30f,
+    val colorArgb: Long = 0xFFFFFFFF,
+    val bgColorArgb: Long = 0x00000000,
+    val bgOpacity: Float = 0f,
+    val outlineColorArgb: Long = 0xFF000000,
+    val hasOutline: Boolean = false,
+    val hasShadow: Boolean = true,
+    val isBold: Boolean = true,
+    val isItalic: Boolean = false,
+    val isUnderline: Boolean = false,
+    val align: TextAlignMode = TextAlignMode.CENTER,
+    val letterSpacing: Float = 0f,
+    val rotationDeg: Float = 0f,
+    val opacity: Float = 1f,
+    val xFraction: Float = 0.5f,
+    val yFraction: Float = 0.45f,
+    val animation: SubtitleAnimation = SubtitleAnimation.POP,
+)
 
 data class SubtitleItem(
     val id: String = UUID.randomUUID().toString(),
@@ -332,20 +498,27 @@ data class SubtitleItem(
     val outlineColorArgb: Long = 0xFF000000,
     val hasOutline: Boolean = true,
     val hasShadow: Boolean = true,
-    val yFraction: Float = 0.82f,
+    val yFraction: Float = 0.84f,
     val xFraction: Float = 0.5f,
     val animation: SubtitleAnimation = SubtitleAnimation.FADE,
 )
 
 data class VideoOverlaySticker(
     val id: String = UUID.randomUUID().toString(),
+    val kind: String = "EMOJI", // EMOJI, SHAPE, IMAGE, VIDEO
     val emoji: String = "🎬",
+    val shapeType: StickerShapeType = StickerShapeType.STAR,
+    val colorArgb: Long = 0xFFFF8F42,
+    val mediaPath: String = "",
     val startMs: Long = 0L,
     val endMs: Long = 4000L,
-    val xFraction: Float = 0.82f,
-    val yFraction: Float = 0.2f,
+    val xFraction: Float = 0.78f,
+    val yFraction: Float = 0.24f,
     val scale: Float = 1f,
+    val rotationDeg: Float = 0f,
     val opacity: Float = 1f,
+    val blendMode: VideoBlendMode = VideoBlendMode.NORMAL,
+    val animation: SubtitleAnimation = SubtitleAnimation.NONE,
 )
 
 data class VideoAudioBed(
@@ -356,19 +529,44 @@ data class VideoAudioBed(
     val trimStartMs: Long = 0L,
     val trimEndMs: Long = 10000L,
     val volume: Float = 0.8f,
+    val speed: Float = 1f,
     val fadeInMs: Long = 500L,
     val fadeOutMs: Long = 500L,
     val isMuted: Boolean = false,
+    val isVoiceOver: Boolean = false,
+    val voiceEnhance: Boolean = false,
+    val waveform: List<Float> = emptyList(),
 )
 
 data class VideoEditState(
     val aspectRatio: AspectRatioPreset = AspectRatioPreset.LANDSCAPE_16_9,
+    val canvasStyle: VideoCanvasStyle = VideoCanvasStyle.SOLID,
+    val canvasColorArgb: Long = 0xFF0A0B0E,
+    val canvasGradientStartArgb: Long = 0xFF1A1D26,
+    val canvasGradientEndArgb: Long = 0xFF0A0B0E,
     val clips: List<VideoClipItem> = emptyList(),
+    val textLayers: List<VideoTextLayer> = emptyList(),
     val subtitles: List<SubtitleItem> = emptyList(),
     val overlays: List<VideoOverlaySticker> = emptyList(),
     val audioTracks: List<VideoAudioBed> = emptyList(),
     val muteOriginalAudio: Boolean = false,
     val stabilizationPreview: Boolean = false,
+    val snapEnabled: Boolean = true,
+    // Track controls
+    val videoTrackVisible: Boolean = true,
+    val videoTrackLocked: Boolean = false,
+    val overlayTrackVisible: Boolean = true,
+    val overlayTrackLocked: Boolean = false,
+    val textTrackVisible: Boolean = true,
+    val textTrackLocked: Boolean = false,
+    val captionTrackVisible: Boolean = true,
+    val captionTrackLocked: Boolean = false,
+    val audioTrackMuted: Boolean = false,
+    val audioTrackLocked: Boolean = false,
+    // ChromaCut exclusive preferences
+    val favoriteFilters: List<String> = emptyList(),
+    val quickEditMode: Boolean = false,
+    val beforeAfterCompare: Boolean = false,
 ) {
     val totalDurationMs: Long
         get() = clips.sumOf { it.effectiveDurationMs }
